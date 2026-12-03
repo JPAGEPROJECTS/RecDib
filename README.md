@@ -67,6 +67,7 @@ En modo cuaderno cada grabación guarda la página visible al empezar a grabar: 
 - **Seleccionar y mover**: toca un trazo o texto (o rodea varios con un rectángulo) y arrástralo desde dentro de la selección. Se puede deshacer.
 - **Tamaño**: el botón del punto (o tocar otra vez la herramienta activa) abre el tamaño del bolígrafo, resaltador, borrador o texto, con vista previa a la escala actual. Con ratón o stylus que pasa por encima se ve un círculo del tamaño real bajo el puntero.
 - **Pasar hoja** (cuaderno): botones ‹ ›, deslizar de lado con la hoja entera a la vista, rueda del ratón o flechas ← →.
+- **Borrador**: *Por área* borra solo lo que toca el círculo (parte el trazo); *Por trazo* borra el trazo o texto entero. Se elige tocando otra vez el borrador.
 - **Dos dedos**: deshacer. **Tres dedos**: rehacer.
 
 ## Exportar grabaciones

@@ -15,6 +15,8 @@ type Action =
   | { kind: 'remove'; items: Removed; texts?: TextBox[] }
   /** Elementos arrastrados a otro sitio. */
   | { kind: 'move'; strokes: Stroke[]; textIds: string[]; dx: number; dy: number }
+  /** Borrador por área: trazos originales quitados y trozos que quedaron. */
+  | { kind: 'erase'; removed: Removed; added: Stroke[]; texts: TextBox[] }
   /** Crear (before = null), editar o borrar (after = null) un texto. */
   | { kind: 'text'; before: TextBox | null; after: TextBox | null }
   /** Escritura a mano convertida en texto: se quitan trazos y se añade un texto. */
@@ -59,6 +61,8 @@ function loadSizes(): Record<SizedTool, number> {
   }
 }
 
+export type EraserMode = 'area' | 'stroke';
+
 const MIN_SCALE = 0.2;
 const MAX_SCALE = 8;
 export const TEXT_FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
@@ -83,7 +87,17 @@ export class Board {
   private redoStack: Action[] = [];
 
   private current: Stroke | null = null;
-  private erasing: Removed | null = null;
+  private erasing: {
+    /** Trazos que existían antes de empezar a borrar (con su posición). */
+    removed: Removed;
+    /** Trozos creados al cortar trazos en este mismo gesto. */
+    created: Set<Stroke>;
+    texts: TextBox[];
+    /** Último punto borrado (mundo), para no dejar huecos al mover rápido. */
+    last: [number, number] | null;
+  } | null = null;
+  /** Por área (corta solo lo que toca el círculo) o por trazo (borra el elemento entero). */
+  eraserMode: EraserMode = localStorage.getItem('recdib.eraserMode') === 'stroke' ? 'stroke' : 'area';
   /** Rectángulo de selección en curso, en coordenadas de pantalla. */
   private selRect: { x0: number; y0: number; x1: number; y1: number } | null = null;
   private selection = new Set<Stroke>();
@@ -384,36 +398,90 @@ export class Board {
     this.schedule();
   }
 
-  // ───────── Borrador (borra trazos completos) ─────────
+  // ───────── Borrador (por área o por trazo) ─────────
 
-  beginErase(sx: number, sy: number): void {
-    this.erasing = [];
+  setEraserMode(m: EraserMode): void {
+    this.eraserMode = m;
+    try {
+      localStorage.setItem('recdib.eraserMode', m);
+    } catch {
+      /* sin almacenamiento */
+    }
+  }
+
+  beginErase(sx: number, sy: number, mode: EraserMode = this.eraserMode): void {
+    this.erasing = { removed: [], created: new Set(), texts: [], last: null };
+    this.eraseModeNow = mode;
     this.eraseAt(sx, sy);
   }
 
+  private eraseModeNow: EraserMode = 'area';
+
   eraseAt(sx: number, sy: number): void {
-    if (!this.erasing) return;
+    const er = this.erasing;
+    if (!er) return;
     const [x, y] = this.toWorld(sx, sy);
     const r = this.sizes.eraser / 2 / this.view.s;
-    let changed = false;
-    for (let i = this.strokes.length - 1; i >= 0; i--) {
-      const s = this.strokes[i];
-      if (hits(s, this.bbox(s), x, y, r)) {
-        this.strokes.splice(i, 1);
-        this.erasing.push({ stroke: s, index: i });
-        changed = true;
-      }
+    // Si el puntero saltó, se borra también el camino intermedio.
+    const pts: [number, number][] = [];
+    if (er.last) {
+      const [lx, ly] = er.last;
+      const n = Math.min(60, Math.ceil(Math.hypot(x - lx, y - ly) / (r * 0.5)));
+      for (let k = 1; k < n; k++) pts.push([lx + ((x - lx) * k) / n, ly + ((y - ly) * k) / n]);
     }
+    pts.push([x, y]);
+    er.last = [x, y];
+    let changed = false;
+    for (const [px, py] of pts) changed = this.eraseOne(px, py, r) || changed;
     if (changed) {
       this.baseDirty = true;
       this.schedule();
     }
   }
 
+  private eraseOne(x: number, y: number, r: number): boolean {
+    const er = this.erasing!;
+    let changed = false;
+    for (let i = this.strokes.length - 1; i >= 0; i--) {
+      const s = this.strokes[i];
+      if (!hits(s, this.bbox(s), x, y, r)) continue;
+      let pieces: Stroke[] = [];
+      if (this.eraseModeNow === 'area') {
+        const cut = cutStroke(s, x, y, r);
+        if (!cut) continue; // lo roza pero no queda ningún punto dentro
+        pieces = cut;
+      }
+      this.strokes.splice(i, 1, ...pieces);
+      for (const p of pieces) er.created.add(p);
+      // Un trozo creado en este gesto no hace falta recordarlo como "quitado".
+      if (er.created.has(s)) er.created.delete(s);
+      else er.removed.push({ stroke: s, index: i });
+      changed = true;
+    }
+    if (this.eraseModeNow === 'stroke') {
+      // Por elemento también se borran los textos que toca.
+      for (let i = this.texts.length - 1; i >= 0; i--) {
+        const t = this.texts[i];
+        const { w, h } = this.textSize(t);
+        const nx = Math.max(t.x, Math.min(x, t.x + w));
+        const ny = Math.max(t.y, Math.min(y, t.y + h));
+        if (Math.hypot(x - nx, y - ny) > r) continue;
+        er.texts.push(t);
+        this.texts.splice(i, 1);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   endErase(): void {
-    const items = this.erasing;
+    const er = this.erasing;
     this.erasing = null;
-    if (items && items.length) this.push({ kind: 'remove', items });
+    if (!er) return;
+    const added = this.strokes.filter((s) => er.created.has(s));
+    if (!er.removed.length && !added.length && !er.texts.length) return;
+    if (!added.length) this.push({ kind: 'remove', items: er.removed, texts: er.texts });
+    else this.push({ kind: 'erase', removed: er.removed, added, texts: er.texts });
   }
 
   // ───────── Textos ─────────
@@ -816,6 +884,18 @@ export class Board {
         else this.dropStrokes(a.items);
         for (const t of a.texts ?? []) this.putText(t.id, reverse ? t : null);
         break;
+      case 'erase': {
+        const added = new Set(a.added);
+        if (reverse) {
+          this.strokes = this.strokes.filter((s) => !added.has(s));
+          this.reinsert(a.removed);
+        } else {
+          this.dropStrokes(a.removed);
+          this.strokes.push(...a.added);
+        }
+        for (const t of a.texts) this.putText(t.id, reverse ? t : null);
+        break;
+      }
       case 'move': {
         const k = reverse ? -1 : 1;
         this.translate(a.strokes, a.textIds, a.dx * k, a.dy * k);
@@ -1091,6 +1171,48 @@ function constantPressure(p: number[]): boolean {
   const first = p[2];
   for (let i = 5; i < p.length; i += 3) if (p[i] !== first) return false;
   return true;
+}
+
+/**
+ * Borra de un trazo lo que cae dentro del círculo (x, y, r) y devuelve los
+ * trozos que quedan, o null si el círculo no llega a tocar ningún punto.
+ * Los tramos cerca del círculo se subdividen para que el corte sea preciso.
+ */
+function cutStroke(s: Stroke, x: number, y: number, r: number): Stroke[] | null {
+  const p = s.pts;
+  const rr = r + (s.tool === 'highlighter' ? s.width : widthAt(s, 0.5)) / 2;
+  const step = Math.max(0.5, r / 3);
+  const dense: number[] = [p[0], p[1], p[2]];
+  for (let i = 3; i < p.length; i += 3) {
+    const ax = p[i - 3], ay = p[i - 2], ap = p[i - 1];
+    const bx = p[i], by = p[i + 1], bp = p[i + 2];
+    if (segDist(x, y, ax, ay, bx, by) <= rr + step) {
+      const n = Math.min(400, Math.ceil(Math.hypot(bx - ax, by - ay) / step));
+      for (let k = 1; k < n; k++) {
+        const t = k / n;
+        dense.push(round(ax + (bx - ax) * t), round(ay + (by - ay) * t), round2(ap + (bp - ap) * t));
+      }
+    }
+    dense.push(bx, by, bp);
+  }
+  const pieces: number[][] = [];
+  let cur: number[] = [];
+  let removed = false;
+  for (let i = 0; i < dense.length; i += 3) {
+    if (Math.hypot(dense[i] - x, dense[i + 1] - y) <= rr) {
+      removed = true;
+      if (cur.length) pieces.push(cur);
+      cur = [];
+    } else {
+      cur.push(dense[i], dense[i + 1], dense[i + 2]);
+    }
+  }
+  if (cur.length) pieces.push(cur);
+  if (!removed) return null;
+  // Un punto suelto que queda de un trazo largo no se conserva.
+  return pieces
+    .filter((pts) => pts.length >= 6 || p.length === 3)
+    .map((pts) => ({ ...s, id: uuid(), pts }));
 }
 
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {

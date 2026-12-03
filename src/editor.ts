@@ -769,6 +769,29 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
       presets.append(b);
     }
     sizePanel.replaceChildren(panelHead(SIZE_NAMES[t]), preview, h('div', { class: 'size-row' }, range, value), presets);
+    if (t === 'eraser') {
+      const modeBtn = (m: 'area' | 'stroke', label: string) =>
+        h('button', {
+          class: 'btn seg',
+          type: 'button',
+          'aria-pressed': String(board.eraserMode === m),
+          onclick: () => {
+            board.setEraserMode(m);
+            renderSize();
+          },
+        }, label);
+      sizePanel.append(
+        h('h4', {}, 'Cómo borra'),
+        h('div', { class: 'segmented', role: 'group', 'aria-label': 'Modo del borrador' }, modeBtn('area', 'Por área'), modeBtn('stroke', 'Por trazo')),
+        h(
+          'p',
+          { class: 'hint' },
+          board.eraserMode === 'area'
+            ? 'Borra solo lo que toca el círculo, aunque parta un trazo.'
+            : 'Borra el trazo o texto entero que toques.',
+        ),
+      );
+    }
     paint();
   }
 
