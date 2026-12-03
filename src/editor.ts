@@ -15,7 +15,7 @@ import {
 } from './audio';
 import { choose, h, icon, iconButton, relTime, toast } from './ui';
 import { canShareFiles, downloadAllRecordings, downloadRecording, shareRecording } from './export';
-import type { NoteMeta, NoteMode, RecordingRow, TextBox, Tool } from './types';
+import type { NoteMeta, NoteMode, RecordingRow, ShapeKind, TextBox, Tool } from './types';
 
 const COLORS = ['#1b1b1f', '#e03131', '#1971c2', '#2f9e44', '#f08c00', '#ae3ec9'];
 const AUTOSAVE_MS = 1500;
@@ -75,8 +75,12 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
   const toolBtn = (t: Tool, ico: string, label: string, order: number) => {
     const b = iconButton(ico, label, () => {
       // Tocar la herramienta ya elegida abre su tamaño.
-      if (board.tool === t && t in SIZE_RANGE) togglePanel('size');
-      else setTool(t);
+      if (board.tool === t && (t in SIZE_RANGE || t === 'shape')) togglePanel('size');
+      else {
+        setTool(t);
+        // Al elegir formas se muestra qué forma dibujar.
+        if (t === 'shape' && sizePanel.hidden) togglePanel('size');
+      }
     }, 'tool');
     b.style.order = String(order);
     toolButtons.set(t, b);
@@ -107,7 +111,7 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
       onclick: () => {
         board.color = c;
         if (edit) restyleText();
-        else if (board.tool !== 'pen' && board.tool !== 'highlighter' && board.tool !== 'text') setTool('pen');
+        else if (board.tool !== 'pen' && board.tool !== 'highlighter' && board.tool !== 'text' && board.tool !== 'shape') setTool('pen');
         refresh();
       },
     });
@@ -161,6 +165,7 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     titleInput,
     toolBtn('highlighter', 'highlighter', 'Resaltador', 11),
     toolBtn('select', 'select', 'Seleccionar y mover', 14),
+    toolBtn('shape', 'shapes', 'Formas y líneas rectas', 16),
     toolBtn('pan', 'hand', 'Desplazar la vista', 15),
     colorWrap,
     sizeBtn,
@@ -206,7 +211,7 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     if (edit && t !== 'text') closeText();
     board.tool = t;
     if (!sizePanel.hidden) {
-      if (t in SIZE_RANGE) renderSize();
+      if (t in SIZE_RANGE || t === 'shape') renderSize();
       else closePanels();
     }
     // En teléfono, al elegir herramienta se cierra la hoja para dejar libre el lienzo.
@@ -390,6 +395,8 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     sizeBtn.dataset.kind = st;
     sizeBtn.title = `${SIZE_NAMES[st]}: ${v}`;
     sizeBtn.setAttribute('aria-label', `${SIZE_NAMES[st]}: ${v}`);
+    const shapeBtn = toolButtons.get('shape');
+    if (shapeBtn) shapeBtn.innerHTML = icon(board.shapeKind);
     undoBtn.disabled = !board.canUndo;
     redoBtn.disabled = !board.canRedo;
     board.el.dataset.tool = board.tool;
@@ -726,6 +733,14 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
   }
 
   /** Control de tamaño: vista previa a la escala actual, deslizador y tamaños rápidos. */
+  const SHAPES: [ShapeKind, string][] = [
+    ['line', 'Línea recta'],
+    ['arrow', 'Flecha'],
+    ['rect', 'Rectángulo'],
+    ['ellipse', 'Elipse o círculo'],
+    ['triangle', 'Triángulo'],
+  ];
+
   function renderSize(): void {
     const t = sizedTool();
     const [lo, hi] = SIZE_RANGE[t];
@@ -769,6 +784,41 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
       presets.append(b);
     }
     sizePanel.replaceChildren(panelHead(SIZE_NAMES[t]), preview, h('div', { class: 'size-row' }, range, value), presets);
+    if (board.tool === 'shape') {
+      const kinds = h('div', { class: 'shape-kinds', role: 'group', 'aria-label': 'Forma' });
+      for (const [k, label] of SHAPES) {
+        const b = iconButton(k, label, () => {
+          board.setShape(k);
+          renderSize();
+          refresh();
+        });
+        b.setAttribute('aria-pressed', String(board.shapeKind === k));
+        kinds.append(b);
+      }
+      const closed = board.shapeKind !== 'line' && board.shapeKind !== 'arrow';
+      const fillBtn = (fill: boolean, label: string) =>
+        h('button', {
+          class: 'btn seg',
+          type: 'button',
+          disabled: !closed,
+          'aria-pressed': String(closed && board.shapeFill === fill),
+          onclick: () => {
+            board.setShape(board.shapeKind, fill);
+            renderSize();
+          },
+        }, label);
+      // Las opciones de forma van primero; el grosor del borde, debajo.
+      sizePanel.replaceChildren(
+        panelHead('Formas'),
+        kinds,
+        h('div', { class: 'segmented', role: 'group', 'aria-label': 'Relleno' }, fillBtn(false, 'Sin relleno'), fillBtn(true, 'Con relleno')),
+        h('p', { class: 'hint' }, closed ? 'Arrastra para dibujar la forma con el color elegido.' : 'Arrastra para trazar una recta; se ajusta sola a horizontal, vertical o 45°.'),
+        h('h4', {}, 'Grosor del borde'),
+        preview,
+        h('div', { class: 'size-row' }, range, value),
+        presets,
+      );
+    }
     if (t === 'eraser') {
       const modeBtn = (m: 'area' | 'stroke', label: string) =>
         h('button', {

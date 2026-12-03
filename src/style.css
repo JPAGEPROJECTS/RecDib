@@ -468,3 +468,63 @@ input { font-size: 16px; }
   font-size: 16px;
   resize: vertical;
 }
+
+/* ───────── Grupos y colores en el listado ───────── */
+
+.ib[hidden] { display: none; }
+.list-title { display: flex; align-items: center; gap: 0.25rem; min-width: 0; }
+.list-title h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.back-link { padding: 0 0.6rem 0 0.2rem; color: var(--fg); text-decoration: none; }
+.list h2.section { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 1.25rem 0 0.5rem; }
+
+.group-grid {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 0.75rem;
+}
+.group-card {
+  --c: var(--muted);
+  min-height: 92px;
+  padding: 0.75rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--c) 18%, var(--bar));
+  border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);
+  color: inherit;
+  text-decoration: none;
+  overflow: hidden;
+}
+.group-card strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.group-card .folder { color: var(--c); }
+.group-card .folder .ico { width: 28px; height: 28px; fill: color-mix(in srgb, var(--c) 35%, transparent); }
+
+.note-card.colored {
+  background: color-mix(in srgb, var(--c) 16%, var(--bar));
+  box-shadow: inset 6px 0 0 var(--c);
+}
+
+.field {
+  width: 100%;
+  min-height: var(--tap);
+  padding: 0 0.75rem;
+  border-radius: var(--radius);
+  border: 1px solid #3a4256;
+  background: #151923;
+  color: var(--fg);
+  font-size: 16px;
+  margin-bottom: 0.75rem;
+}
+.dlg-label { margin: 0.25rem 0 0.35rem !important; font-size: 0.85rem; }
+.color-pick { display: flex; flex-wrap: wrap; gap: 0.1rem; margin-bottom: 0.75rem; }
+.color-pick .swatch[aria-checked='true']::after { box-shadow: 0 0 0 3px var(--bar), 0 0 0 5px var(--fg); }
+.swatch.none::after { background: transparent; box-shadow: inset 0 0 0 2px var(--muted); background-image: linear-gradient(135deg, transparent 45%, var(--danger) 45%, var(--danger) 55%, transparent 55%); }
+
+/* ───────── Formas ───────── */
+
+.shape-kinds { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-bottom: 0.5rem; }
+.shape-kinds .ib { border: 1px solid #3a4256; }

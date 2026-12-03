@@ -1,6 +1,6 @@
 import { sb } from './supabase';
 import { sessionId, deviceLabel } from './device';
-import type { NoteContent, NoteMeta, NoteMode, NoteRow } from './types';
+import type { NoteContent, NoteGroup, NoteListItem, NoteMeta, NoteMode, NoteRow } from './types';
 
 const META = 'id, title, version, updated_at, updated_by_device, updated_by_label';
 
@@ -10,11 +10,11 @@ export async function listNotes(): Promise<NoteMeta[]> {
   return data as NoteMeta[];
 }
 
-export async function createNote(mode: NoteMode = 'canvas'): Promise<NoteRow> {
+export async function createNote(mode: NoteMode = 'canvas', groupId: string | null = null): Promise<NoteRow> {
   const content: NoteContent = { v: 1, strokes: [], ...(mode === 'notebook' ? { mode } : {}) };
   const { data, error } = await sb
     .from('recdib_notes')
-    .insert({ content, updated_by_device: sessionId, updated_by_label: deviceLabel() })
+    .insert({ content, updated_by_device: sessionId, updated_by_label: deviceLabel(), ...(groupId ? { group_id: groupId } : {}) })
     .select(`${META}, content`)
     .single();
   if (error) throw error;
@@ -107,4 +107,45 @@ export function watchNote(id: string, onRemoteUpdate: (meta: NoteMeta) => void):
   return () => {
     void sb.removeChannel(channel);
   };
+}
+
+// ───────── Listado, grupos y colores ─────────
+
+/**
+ * Notas con su grupo y color. Si la base aún no tiene esas columnas (falta la
+ * migración 003), devuelve las notas sin ellos y `groups: false`.
+ */
+export async function listNotesWithGroups(): Promise<{ notes: NoteListItem[]; groups: boolean }> {
+  const full = await sb.from('recdib_notes').select(`${META}, color, group_id`).order('updated_at', { ascending: false });
+  if (!full.error) return { notes: full.data as NoteListItem[], groups: true };
+  return { notes: await listNotes(), groups: false };
+}
+
+/** Cambia color o grupo sin tocar la versión (no es una edición del contenido). */
+export async function setNoteProps(id: string, props: { color?: string | null; group_id?: string | null }): Promise<void> {
+  const { error } = await sb.from('recdib_notes').update(props).eq('id', id);
+  if (error) throw error;
+}
+
+export async function listGroups(): Promise<NoteGroup[]> {
+  const { data, error } = await sb.from('recdib_groups').select('id, name, color, created_at').order('created_at', { ascending: true });
+  if (error) throw error;
+  return data as NoteGroup[];
+}
+
+export async function createGroup(name: string, color: string | null): Promise<NoteGroup> {
+  const { data, error } = await sb.from('recdib_groups').insert({ name, color }).select('id, name, color, created_at').single();
+  if (error) throw error;
+  return data as NoteGroup;
+}
+
+export async function updateGroup(id: string, props: { name?: string; color?: string | null }): Promise<void> {
+  const { error } = await sb.from('recdib_groups').update(props).eq('id', id);
+  if (error) throw error;
+}
+
+/** Borra el grupo; sus notas no se borran, quedan sin grupo. */
+export async function deleteGroup(id: string): Promise<void> {
+  const { error } = await sb.from('recdib_groups').delete().eq('id', id);
+  if (error) throw error;
 }

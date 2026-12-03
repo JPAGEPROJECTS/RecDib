@@ -70,6 +70,16 @@ En modo cuaderno cada grabación guarda la página visible al empezar a grabar: 
 - **Borrador**: *Por área* borra solo lo que toca el círculo (parte el trazo); *Por trazo* borra el trazo o texto entero. Se elige tocando otra vez el borrador.
 - **Dos dedos**: deshacer. **Tres dedos**: rehacer.
 
+## Grupos y colores
+
+En el listado: **Nuevo grupo** crea un grupo (nombre y color). Cada nota tiene un menú ⋯ para cambiarle el color, moverla a un grupo o borrarla. Dentro de un grupo, ⋯ junto al título cambia su nombre y color o lo borra (las notas pasan a «Sin grupo»). Una nota nueva creada dentro de un grupo queda en él.
+
+Requiere ejecutar una vez `supabase/migrations/003_groups_colors.sql` en el SQL Editor; sin ella la lista funciona igual, sin grupos ni colores.
+
+## Formas y líneas rectas
+
+Herramienta **Formas**: línea recta (se ajusta a horizontal, vertical o 45°), flecha, rectángulo, elipse y triángulo, con o sin relleno, en el color y grosor elegidos. Se seleccionan, mueven y deshacen como cualquier trazo. El borrador por área recorta los bordes; una forma rellena se borra entera.
+
 ## Exportar grabaciones
 
 En el panel **Grabaciones** (☰), cada audio tiene:

@@ -1,4 +1,6 @@
-export type Tool = 'pen' | 'highlighter' | 'eraser' | 'pan' | 'text' | 'select';
+export type Tool = 'pen' | 'highlighter' | 'eraser' | 'pan' | 'text' | 'select' | 'shape';
+
+export type ShapeKind = 'line' | 'arrow' | 'rect' | 'ellipse' | 'triangle';
 
 export interface Stroke {
   id: string;
@@ -8,6 +10,10 @@ export interface Stroke {
   width: number;
   /** Triples planos x, y, presión (0..1) en coordenadas del lienzo. */
   pts: number[];
+  /** Forma (recta, rectángulo…): se dibuja con segmentos rectos, sin suavizar. */
+  shape?: ShapeKind;
+  /** Forma cerrada rellena del mismo color. */
+  fill?: boolean;
 }
 
 /** Texto escrito con teclado (o convertido desde la escritura a mano). */
@@ -55,5 +61,18 @@ export interface RecordingRow {
   device_label: string | null;
   /** Página del cuaderno (1, 2, …) visible al empezar a grabar; null en modo lienzo. */
   page?: number | null;
+  created_at: string;
+}
+
+/** Datos de la nota para el listado (grupo y color pueden faltar sin la migración 003). */
+export interface NoteListItem extends NoteMeta {
+  color?: string | null;
+  group_id?: string | null;
+}
+
+export interface NoteGroup {
+  id: string;
+  name: string;
+  color: string | null;
   created_at: string;
 }

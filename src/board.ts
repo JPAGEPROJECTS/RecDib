@@ -1,5 +1,5 @@
 import { uuid } from './device';
-import type { NoteContent, NoteMode, Stroke, TextBox, Tool } from './types';
+import type { NoteContent, NoteMode, ShapeKind, Stroke, TextBox, Tool } from './types';
 
 interface View {
   /** pantalla = mundo * s + (x, y) */
@@ -96,6 +96,11 @@ export class Board {
     /** Último punto borrado (mundo), para no dejar huecos al mover rápido. */
     last: [number, number] | null;
   } | null = null;
+  /** Forma que dibuja la herramienta de formas, y si va rellena. */
+  shapeKind: ShapeKind = (localStorage.getItem('recdib.shape') as ShapeKind | null) ?? 'line';
+  shapeFill = localStorage.getItem('recdib.shapeFill') === '1';
+  /** Punto donde empezó la forma en curso (mundo). */
+  private shapeAnchor: [number, number] | null = null;
   /** Por área (corta solo lo que toca el círculo) o por trazo (borra el elemento entero). */
   eraserMode: EraserMode = localStorage.getItem('recdib.eraserMode') === 'stroke' ? 'stroke' : 'area';
   /** Rectángulo de selección en curso, en coordenadas de pantalla. */
@@ -353,8 +358,35 @@ export class Board {
 
   // ───────── Trazos ─────────
 
+  setShape(kind: ShapeKind, fill = this.shapeFill): void {
+    this.shapeKind = kind;
+    this.shapeFill = fill;
+    try {
+      localStorage.setItem('recdib.shape', kind);
+      localStorage.setItem('recdib.shapeFill', fill ? '1' : '0');
+    } catch {
+      /* sin almacenamiento */
+    }
+  }
+
   beginStroke(sx: number, sy: number, pressure: number): void {
     const [x, y] = this.toWorld(sx, sy);
+    if (this.tool === 'shape') {
+      this.shapeAnchor = [x, y];
+      const closed = this.shapeKind === 'rect' || this.shapeKind === 'ellipse' || this.shapeKind === 'triangle';
+      this.current = {
+        id: uuid(),
+        tool: 'pen',
+        color: this.color,
+        width: this.sizes.pen,
+        pts: [round(x), round(y), 0.5],
+        shape: this.shapeKind,
+        ...(closed && this.shapeFill ? { fill: true } : {}),
+      };
+      this.liveDirty = true;
+      this.schedule();
+      return;
+    }
     const tool = this.tool === 'highlighter' ? 'highlighter' : 'pen';
     this.current = {
       id: uuid(),
@@ -371,6 +403,12 @@ export class Board {
     const s = this.current;
     if (!s) return;
     const [x, y] = this.toWorld(sx, sy);
+    if (this.shapeAnchor && s.shape) {
+      s.pts = shapePoints(s.shape, this.shapeAnchor[0], this.shapeAnchor[1], x, y, s.width);
+      this.liveDirty = true;
+      this.schedule();
+      return;
+    }
     const n = s.pts.length;
     // Ignora puntos casi idénticos (menos datos, mismo trazo).
     if (Math.hypot(x - s.pts[n - 3], y - s.pts[n - 2]) * this.view.s < 0.75) return;
@@ -382,7 +420,19 @@ export class Board {
   endStroke(): void {
     const s = this.current;
     this.current = null;
+    const shape = this.shapeAnchor;
+    this.shapeAnchor = null;
     if (!s) return;
+    if (shape) {
+      // Un toque sin arrastrar no crea una forma.
+      const b = this.bbox(s);
+      this.bboxes.delete(s);
+      if (Math.max(b.maxX - b.minX, b.maxY - b.minY) * this.view.s < 4) {
+        this.liveDirty = true;
+        this.schedule();
+        return;
+      }
+    }
     this.strokes.push(s);
     this.push({ kind: 'add', stroke: s });
     this.baseDirty = true;
@@ -394,6 +444,7 @@ export class Board {
   cancelStroke(): void {
     if (!this.current) return;
     this.current = null;
+    this.shapeAnchor = null;
     this.liveDirty = true;
     this.schedule();
   }
@@ -446,7 +497,8 @@ export class Board {
       const s = this.strokes[i];
       if (!hits(s, this.bbox(s), x, y, r)) continue;
       let pieces: Stroke[] = [];
-      if (this.eraseModeNow === 'area') {
+      // Una forma rellena no se parte: se borra entera.
+      if (this.eraseModeNow === 'area' && !s.fill) {
         const cut = cutStroke(s, x, y, r);
         if (!cut) continue; // lo roza pero no queda ningún punto dentro
         pieces = cut;
@@ -775,7 +827,7 @@ export class Board {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     for (const s of this.selection) {
-      if (s.tool === 'highlighter') continue;
+      if (s.tool === 'highlighter' || s.shape) continue;
       ctx.lineWidth = lw / k;
       const p = s.pts;
       ctx.beginPath();
@@ -1124,6 +1176,20 @@ function drawStroke(ctx: CanvasRenderingContext2D, s: Stroke): void {
   ctx.fillStyle = s.color;
   const alpha = ctx.globalAlpha;
 
+  if (s.shape) {
+    // Formas: segmentos rectos (sin suavizar esquinas) y relleno opcional.
+    ctx.lineWidth = s.width;
+    ctx.beginPath();
+    ctx.moveTo(p[0], p[1]);
+    for (let i = 3; i < p.length; i += 3) ctx.lineTo(p[i], p[i + 1]);
+    if (s.fill) {
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.stroke();
+    return;
+  }
+
   if (p.length === 3) {
     // Un toque: un punto.
     ctx.globalAlpha = alpha * (s.tool === 'highlighter' ? 0.35 : 1);
@@ -1163,7 +1229,7 @@ function drawStroke(ctx: CanvasRenderingContext2D, s: Stroke): void {
 }
 
 function widthAt(s: Stroke, pressure: number): number {
-  if (s.tool === 'highlighter') return s.width;
+  if (s.tool === 'highlighter' || s.shape) return s.width;
   return s.width * (0.35 + pressure * 1.3);
 }
 
@@ -1215,6 +1281,74 @@ function cutStroke(s: Stroke, x: number, y: number, r: number): Stroke[] | null 
     .map((pts) => ({ ...s, id: uuid(), pts }));
 }
 
+/**
+ * Puntos de una forma entre el punto inicial (ax, ay) y el actual (bx, by).
+ * Las rectas se ajustan a horizontal, vertical o 45° si están casi alineadas.
+ */
+function shapePoints(kind: ShapeKind, ax: number, ay: number, bx: number, by: number, width: number): number[] {
+  const out: number[] = [];
+  const add = (x: number, y: number) => out.push(round(x), round(y), 0.5);
+  if (kind === 'line' || kind === 'arrow') {
+    const len = Math.hypot(bx - ax, by - ay);
+    let ang = Math.atan2(by - ay, bx - ax);
+    const snap = Math.round(ang / (Math.PI / 4)) * (Math.PI / 4);
+    if (Math.abs(ang - snap) < (5 * Math.PI) / 180) {
+      ang = snap;
+      bx = ax + Math.cos(ang) * len;
+      by = ay + Math.sin(ang) * len;
+    }
+    add(ax, ay);
+    add(bx, by);
+    if (kind === 'arrow' && len > 0) {
+      const head = Math.min(len * 0.4, Math.max(14, width * 4));
+      for (const side of [1, -1]) {
+        const a = ang + Math.PI - side * (Math.PI / 7);
+        add(bx + Math.cos(a) * head, by + Math.sin(a) * head);
+        add(bx, by);
+      }
+      out.length -= 3; // la última vuelta a la punta sobra
+    }
+    return out;
+  }
+  if (kind === 'rect') {
+    add(ax, ay);
+    add(bx, ay);
+    add(bx, by);
+    add(ax, by);
+    add(ax, ay);
+    return out;
+  }
+  if (kind === 'triangle') {
+    add((ax + bx) / 2, ay);
+    add(bx, by);
+    add(ax, by);
+    add((ax + bx) / 2, ay);
+    return out;
+  }
+  // Elipse inscrita en el rectángulo arrastrado.
+  const cx = (ax + bx) / 2;
+  const cy = (ay + by) / 2;
+  const rx = Math.abs(bx - ax) / 2;
+  const ry = Math.abs(by - ay) / 2;
+  const n = 72;
+  for (let i = 0; i <= n; i++) {
+    const t = (i / n) * Math.PI * 2;
+    add(cx + Math.cos(t) * rx, cy + Math.sin(t) * ry);
+  }
+  return out;
+}
+
+function insidePolygon(p: number[], x: number, y: number): boolean {
+  let inside = false;
+  const n = p.length / 3;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = p[i * 3], yi = p[i * 3 + 1];
+    const xj = p[j * 3], yj = p[j * 3 + 1];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
   ctx.beginPath();
   ctx.moveTo(x + r, y);
@@ -1229,6 +1363,7 @@ function hits(s: Stroke, b: BBox, x: number, y: number, r: number): boolean {
   const rr = r + s.width / 2;
   if (x < b.minX - rr || x > b.maxX + rr || y < b.minY - rr || y > b.maxY + rr) return false;
   const p = s.pts;
+  if (s.fill && insidePolygon(p, x, y)) return true;
   if (p.length === 3) return Math.hypot(x - p[0], y - p[1]) <= rr;
   for (let i = 3; i < p.length; i += 3) {
     if (segDist(x, y, p[i - 3], p[i - 2], p[i], p[i + 1]) <= rr) return true;
