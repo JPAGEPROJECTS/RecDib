@@ -1,0 +1,53 @@
+export type Tool = 'pen' | 'highlighter' | 'eraser' | 'pan' | 'text' | 'select';
+
+export interface Stroke {
+  id: string;
+  tool: 'pen' | 'highlighter';
+  color: string;
+  /** Grosor base en unidades del lienzo (mundo). */
+  width: number;
+  /** Triples planos x, y, presión (0..1) en coordenadas del lienzo. */
+  pts: number[];
+}
+
+/** Texto escrito con teclado (o convertido desde la escritura a mano). */
+export interface TextBox {
+  id: string;
+  /** Esquina superior izquierda en coordenadas del lienzo. */
+  x: number;
+  y: number;
+  text: string;
+  /** Tamaño de letra en unidades del lienzo. */
+  size: number;
+  color: string;
+}
+
+export interface NoteContent {
+  v: 1;
+  strokes: Stroke[];
+  /** Opcional: las notas anteriores a esta función no lo tienen. */
+  texts?: TextBox[];
+}
+
+export interface NoteMeta {
+  id: string;
+  title: string;
+  version: number;
+  updated_at: string;
+  updated_by_device: string | null;
+  updated_by_label: string | null;
+}
+
+export interface NoteRow extends NoteMeta {
+  content: NoteContent;
+}
+
+export interface RecordingRow {
+  id: string;
+  note_id: string;
+  storage_path: string;
+  mime_type: string;
+  duration_ms: number | null;
+  device_label: string | null;
+  created_at: string;
+}

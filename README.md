@@ -1,0 +1,67 @@
+# RecDib
+
+Notas a mano con grabación de audio, sincronizadas por cuenta con Supabase.
+Vite + TypeScript, sin framework de UI.
+
+## Puesta en marcha
+
+1. Ejecuta `supabase/schema.sql` en el SQL Editor del proyecto (tablas `recdib_notes` y
+   `recdib_recordings` con RLS, bucket privado `recdib-recordings`, Realtime en `recdib_notes`).
+   Todo lleva el prefijo `recdib`, así que puede convivir con otra app en el mismo proyecto
+   sin tocar sus objetos.
+2. `cp .env.example .env.local` y rellena `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY`.
+3. `npm install`
+4. `npm run dev`: escritorio, en http://localhost:5173.
+   `npm run dev:https`: para teléfonos y tablets en la red local. El micrófono solo
+   funciona con HTTPS. Acepta el certificado autofirmado en el dispositivo.
+5. `npm run build`: genera `dist/` para desplegar en cualquier hosting estático con HTTPS.
+
+## Cómo cumple la sección "Dispositivos"
+
+| Requisito | Dónde |
+|---|---|
+| Teléfono: lienzo a pantalla completa y barra compacta abajo; "⋯" abre el resto de herramientas | `src/style.css` (media query de teléfono) |
+| Tablet y escritorio: barra completa arriba (en tablet vertical, en dos filas) | `src/style.css` |
+| Botones de al menos 44 px | `--tap` en `src/style.css` |
+| Pen: dibuja; los dedos solo mueven y hacen zoom; rechazo de palma (pen apoyado o pasando por encima) | `src/input.ts` |
+| Sin pen detectado: un dedo dibuja y dos dedos mueven y hacen zoom | `src/input.ts`, `src/device.ts` |
+| Toque rápido con dos dedos = deshacer (no se activa al mover ni al hacer zoom) | `src/input.ts` |
+| Ratón: dibuja; rueda = desplazar; Ctrl + rueda = zoom; rueda pulsada o Espacio = mover | `src/input.ts` |
+| Audio: `isTypeSupported` → `audio/webm;codecs=opus`; si no hay, `audio/mp4` (Safari); el `mime_type` se guarda | `src/audio.ts` |
+| Sincronización por cuenta y aviso de conflicto antes de sobrescribir | `src/notes.ts`, `src/editor.ts` |
+
+La detección del pen se recuerda en cada dispositivo. En Ajustes (⚙) se puede volver a
+activar "Dibujar con el dedo".
+
+### Conflictos
+Cada guardado es `update … where version = <la versión cargada>`. Si otro dispositivo
+guardó antes, no se actualiza nada y la app pregunta qué hacer: **cargar la otra versión**,
+**guardar la mía como copia**, **sobrescribir** o **decidir más tarde**. Mientras el conflicto
+sigue abierto, el autoguardado se detiene.
+Realtime avisa al momento si la nota cambia mientras está abierta. Al volver a la pestaña
+también se comprueba, porque el canal se cae cuando el teléfono duerme. Si no hay cambios
+locales, la nota se actualiza sola.
+
+## Texto
+
+- **Escribir con teclado (T):** toca el lienzo donde quieras escribir. Para editar un texto,
+  vuelve a tocarlo con la herramienta T. Si lo dejas vacío, se borra. El color y el grosor
+  elegidos fijan el color y el tamaño de la letra.
+- **Pasar escritura a mano a texto:** con la herramienta Seleccionar (⬚), encierra la escritura
+  en un rectángulo y pulsa **Pasar a texto**. Antes de usar el resultado lo puedes revisar y
+  corregir. Después puedes **reemplazar** la escritura por el texto (se deshace con ↶) o
+  **copiarlo** al portapapeles.
+- El reconocimiento usa **Tesseract.js**: es gratis y funciona en el propio navegador, sin
+  cuentas. La primera vez descarga el motor y el idioma español (unos MB que quedan en caché),
+  así que hace falta conexión. Está pensado para texto impreso: con letra de imprenta clara
+  acierta, pero con cursiva o letra desordenada comete errores.
+
+## Pruebas manuales en dispositivos
+
+- **Chrome Android, tablet (Tab S8) y teléfono (S25 Ultra)**: al usar el S Pen por
+  primera vez aparece el aviso. Después, la palma no dibuja y dos dedos hacen zoom. El botón
+  lateral del S Pen funciona como borrador. Graba audio (WebM/Opus) y reprodúcelo.
+- **Safari iOS (iPhone)**: un dedo dibuja. Graba audio (debe guardarse como `audio/mp4`).
+  Reproduce también una grabación hecha en Android: si Safari no admite WebM, la lista lo indica.
+- **Chrome de escritorio**: ratón, rueda y Ctrl + rueda, Ctrl+Z / Ctrl+Shift+Z / Ctrl+S.
+- **Conflicto**: abre la misma nota en dos dispositivos, dibuja en ambos y comprueba el aviso.
