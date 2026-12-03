@@ -56,6 +56,20 @@ locales, la nota se actualiza sola.
   así que hace falta conexión. Está pensado para texto impreso: con letra de imprenta clara
   acierta, pero con cursiva o letra desordenada comete errores.
 
+## Instalar como app (PWA)
+
+RecDib se instala como una app, con su icono, a pantalla completa y sin barra del navegador:
+
+- **Android (Chrome, Samsung Internet) y escritorio (Chrome, Edge):** botón **Instalar app**
+  en la lista de notas, o el aviso/icono de instalación del propio navegador.
+- **iPhone / iPad:** Safari no permite instalar desde un botón. **Instalar app** explica los
+  pasos: Compartir → «Añadir a pantalla de inicio».
+- El botón solo aparece cuando el navegador permite instalar y la app aún no está instalada.
+
+Para instalar hace falta HTTPS: funciona en Vercel o con `npm run dev:https`. El service worker
+(`public/sw.js`) solo se activa en el build de producción. Guarda la interfaz para abrirla
+rápido, incluso sin conexión. Las notas y el audio siempre se piden a Supabase.
+
 ## Pruebas manuales en dispositivos
 
 - **Chrome Android, tablet (Tab S8) y teléfono (S25 Ultra)**: al usar el S Pen por

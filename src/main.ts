@@ -3,6 +3,9 @@ import { configured, sb } from './supabase';
 import { createNote, deleteNote, listNotes } from './notes';
 import { openEditor } from './editor';
 import { choose, h, icon, iconButton, relTime, toast } from './ui';
+import { initPwa, install, installMode, onInstallChange } from './pwa';
+
+initPwa();
 
 const root = document.getElementById('app')!;
 let dispose: (() => void) | null = null;
@@ -76,9 +79,21 @@ async function renderList(): Promise<void> {
     },
   });
   const signOut = h('button', { class: 'btn plain', type: 'button', onclick: () => void sb.auth.signOut() }, 'Salir');
+  // "Instalar app": solo aparece si este navegador lo permite y aún no está instalada.
+  const installBtn = h('button', {
+    class: 'btn',
+    type: 'button',
+    html: `${icon('download')}<span>Instalar app</span>`,
+    onclick: () => void install(),
+  });
+  const syncInstall = () => {
+    installBtn.hidden = installMode() === null;
+  };
+  syncInstall();
+  const offInstall = onInstallChange(syncInstall);
 
   root.replaceChildren(
-    h('main', { class: 'list' }, h('header', { class: 'list-head' }, h('h1', {}, 'Notas'), h('div', { class: 'row' }, newBtn, signOut)), grid),
+    h('main', { class: 'list' }, h('header', { class: 'list-head' }, h('h1', {}, 'Notas'), h('div', { class: 'row' }, newBtn, installBtn, signOut)), grid),
   );
 
   const load = async () => {
@@ -119,7 +134,10 @@ async function renderList(): Promise<void> {
   // Al volver a la lista desde otra app, refrescar (pudo cambiar en otro dispositivo).
   const onVis = () => document.visibilityState === 'visible' && void load();
   document.addEventListener('visibilitychange', onVis);
-  dispose = () => document.removeEventListener('visibilitychange', onVis);
+  dispose = () => {
+    document.removeEventListener('visibilitychange', onVis);
+    offInstall();
+  };
 }
 
 // ───────── Router ─────────

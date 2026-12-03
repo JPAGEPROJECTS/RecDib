@@ -100,7 +100,8 @@ input { font-size: 16px; }
   padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) 2rem max(1rem, env(safe-area-inset-left));
 }
 .list-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
-.row { display: flex; gap: 0.5rem; }
+.row { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.btn[hidden] { display: none; }
 .note-grid {
   list-style: none;
   padding: 0;
