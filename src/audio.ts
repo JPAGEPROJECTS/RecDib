@@ -155,18 +155,33 @@ export async function listRecordings(noteId: string): Promise<RecordingRow[]> {
   return data as RecordingRow[];
 }
 
+/** Audios ya descargados en esta sesión (reproducir y exportar no repiten la descarga). */
+const blobCache = new Map<string, Blob>();
+
 /**
  * Descarga el audio como Blob con su mimeType guardado. Así Safari recibe el
  * tipo correcto aunque el almacenamiento lo sirva como octet-stream.
  */
-export async function loadRecordingBlobUrl(row: RecordingRow): Promise<string> {
+export async function recordingBlob(row: RecordingRow): Promise<Blob> {
+  const hit = blobCache.get(row.id);
+  if (hit) return hit;
   const { data, error } = await sb.storage.from('recdib-recordings').download(row.storage_path);
   if (error) throw error;
   const typed = new Blob([await data.arrayBuffer()], { type: row.mime_type.split(';')[0] });
-  return URL.createObjectURL(typed);
+  blobCache.set(row.id, typed);
+  return typed;
+}
+
+export function cachedRecordingBlob(row: RecordingRow): Blob | undefined {
+  return blobCache.get(row.id);
+}
+
+export async function loadRecordingBlobUrl(row: RecordingRow): Promise<string> {
+  return URL.createObjectURL(await recordingBlob(row));
 }
 
 export async function deleteRecording(row: RecordingRow): Promise<void> {
+  blobCache.delete(row.id);
   await sb.storage.from('recdib-recordings').remove([row.storage_path]);
   const { error } = await sb.from('recdib_recordings').delete().eq('id', row.id);
   if (error) throw error;

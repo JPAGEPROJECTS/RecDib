@@ -56,6 +56,17 @@ locales, la nota se actualiza sola.
   así que hace falta conexión. Está pensado para texto impreso: con letra de imprenta clara
   acierta, pero con cursiva o letra desordenada comete errores.
 
+## Exportar grabaciones
+
+En el panel **Grabaciones** (☰), cada audio tiene:
+
+- **Descargar (⤓):** se guarda como `.webm` (grabado en Android/escritorio) o `.m4a`
+  (grabado en iPhone), con un nombre legible: `Título de la nota - 2026-12-03 14-05.m4a`.
+- **Compartir:** abre el menú del sistema (Guardar en Archivos, Drive, WhatsApp…). Solo
+  aparece si el navegador permite compartir archivos. En el iPhone con la app instalada, es la
+  forma fiable de guardar el audio.
+- **Descargar todas (.zip):** cuando la nota tiene más de una grabación.
+
 ## Instalar como app (PWA)
 
 RecDib se instala como una app, con su icono, a pantalla completa y sin barra del navegador:

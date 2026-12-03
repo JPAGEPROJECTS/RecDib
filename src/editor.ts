@@ -14,6 +14,7 @@ import {
   uploadRecording,
 } from './audio';
 import { choose, h, icon, iconButton, relTime, toast } from './ui';
+import { canShareFiles, downloadAllRecordings, downloadRecording, shareRecording } from './export';
 import type { NoteMeta, RecordingRow, TextBox, Tool } from './types';
 
 const COLORS = ['#1b1b1f', '#e03131', '#1971c2', '#2f9e44', '#f08c00', '#ae3ec9'];
@@ -701,6 +702,7 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
       recsPanel.replaceChildren(panelHead('Grabaciones'), h('p', { class: 'hint' }, 'No se pudieron cargar.'));
       return;
     }
+    const shareable = canShareFiles();
     const items = rows.map((r) => {
       const playable = canPlay(r.mime_type);
       const slot = h('div', { class: 'rec-player' });
@@ -743,6 +745,22 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
           'div',
           { class: 'rec-actions' },
           slot,
+          iconButton('download', 'Descargar grabación', async () => {
+            try {
+              await downloadRecording(r, title);
+            } catch {
+              toast('No se pudo descargar. Revisa la conexión.');
+            }
+          }),
+          shareable &&
+            iconButton('share', 'Compartir o guardar en Archivos', async () => {
+              try {
+                const res = await shareRecording(r, title);
+                if (res === 'needs-tap') toast('Audio listo: toca «Compartir» otra vez.');
+              } catch {
+                toast('No se pudo compartir.');
+              }
+            }),
           iconButton('trash', 'Borrar grabación', async () => {
             const ok = await choose('¿Borrar la grabación?', 'No se puede deshacer.', [
               { label: 'Borrar', value: true, kind: 'danger' },
@@ -755,8 +773,29 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
         ),
       );
     });
+    // Exportar todas a la vez (.zip) cuando hay más de una.
+    let zipBtn: HTMLButtonElement | null = null;
+    if (rows.length > 1) {
+      const label = `${icon('download')}<span>Descargar todas (.zip)</span>`;
+      const btn = h('button', { class: 'btn zip-all', type: 'button', html: label });
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          await downloadAllRecordings(rows, title, (done, total) => {
+            btn.textContent = `Preparando ${done}/${total}…`;
+          });
+        } catch {
+          toast('No se pudo preparar el .zip. Revisa la conexión.');
+        } finally {
+          btn.disabled = false;
+          btn.innerHTML = label;
+        }
+      });
+      zipBtn = btn;
+    }
     recsPanel.replaceChildren(
       panelHead('Grabaciones'),
+      zipBtn ?? '',
       items.length ? h('ul', { class: 'rec-list' }, ...items) : h('p', { class: 'hint' }, 'Aún no hay grabaciones. Pulsa el micrófono para grabar.'),
     );
   }
