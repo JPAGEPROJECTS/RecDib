@@ -22,6 +22,8 @@ export interface InputHooks {
   onTextTap: (x: number, y: number) => void;
   /** Toque rápido con dos dedos (deshacer). */
   onTwoFingerTap: () => void;
+  /** Toque rápido con tres dedos (rehacer). */
+  onThreeFingerTap: () => void;
 }
 
 /** Límites para que un toque con dos dedos no se confunda con mover o hacer zoom. */
@@ -41,7 +43,7 @@ export function attachInput(board: Board, hooks: InputHooks): () => void {
   /** Puntero que está dibujando o borrando ahora mismo. */
   let drawId: number | null = null;
   let drawType: string | null = null;
-  let mode: 'draw' | 'erase' | 'select' | 'text' | null = null;
+  let mode: 'draw' | 'erase' | 'select' | 'move' | 'text' | null = null;
   /** Punto donde empezó un toque con la herramienta de texto. */
   let tapStart: TouchPt = { x: 0, y: 0 };
   let tapMoved = false;
@@ -84,8 +86,14 @@ export function attachInput(board: Board, hooks: InputHooks): () => void {
       mode = 'erase';
       board.beginErase(x, y);
     } else if (board.tool === 'select') {
-      mode = 'select';
-      board.beginSelect(x, y);
+      // Dentro de la selección se arrastra; fuera se selecciona otra cosa.
+      if (board.selectionCount && board.inSelection(x, y)) {
+        mode = 'move';
+        board.beginMove(x, y);
+      } else {
+        mode = 'select';
+        board.beginSelect(x, y);
+      }
     } else if (board.tool === 'text') {
       mode = 'text';
       tapStart = { x, y };
@@ -105,6 +113,9 @@ export function attachInput(board: Board, hooks: InputHooks): () => void {
     } else if (mode === 'select') {
       if (cancel) board.cancelSelect();
       else board.endSelect();
+    } else if (mode === 'move') {
+      // Un arrastre cancelado se queda donde está (se puede deshacer).
+      board.endMove();
     } else if (mode === 'text') {
       if (!cancel && !tapMoved) hooks.onTextTap(tapStart.x, tapStart.y);
     }
@@ -126,6 +137,7 @@ export function attachInput(board: Board, hooks: InputHooks): () => void {
   function onDown(e: PointerEvent): void {
     const [x, y] = board.local(e);
     hooks.onPointerDown();
+    if (e.pointerType === 'touch') board.showCursor(null);
 
     if (e.pointerType === 'pen') {
       lastPenAt = performance.now();
@@ -147,8 +159,8 @@ export function attachInput(board: Board, hooks: InputHooks): () => void {
       capture(e.pointerId);
       trackTapDown(e.pointerId, x, y);
 
-      // Con la herramienta de texto el dedo siempre puede tocar para escribir.
-      const fingerDrawing = (fingerDraws() || board.tool === 'text') && board.tool !== 'pan';
+      // Con texto o selección el dedo siempre puede tocar, escribir o arrastrar.
+      const fingerDrawing = (fingerDraws() || board.tool === 'text' || board.tool === 'select') && board.tool !== 'pan';
       if (fingerDrawing && touches.size === 1 && drawId === null) {
         startDraw(e, x, y);
         return;
@@ -194,6 +206,10 @@ export function attachInput(board: Board, hooks: InputHooks): () => void {
       return;
     }
 
+    // Ratón o pen (también pasando por encima): círculo con el tamaño de la herramienta.
+    const [hx, hy] = board.local(e);
+    board.showCursor(panId === null ? hx : null, hy);
+
     if (panId === e.pointerId) {
       const [x, y] = board.local(e);
       board.panBy(x - panLast.x, y - panLast.y);
@@ -223,6 +239,7 @@ export function attachInput(board: Board, hooks: InputHooks): () => void {
       const [x, y] = board.local(ce);
       if (mode === 'erase') board.eraseAt(x, y);
       else if (mode === 'select') board.updateSelect(x, y);
+      else if (mode === 'move') board.updateMove(x, y);
       else if (mode === 'text') tapMoved ||= Math.hypot(x - tapStart.x, y - tapStart.y) > 10;
       else board.extendStroke(x, y, pressureOf(ce));
     }
@@ -244,7 +261,9 @@ export function attachInput(board: Board, hooks: InputHooks): () => void {
       if (!touches.size && multiTap) {
         const t = multiTap;
         multiTap = null;
-        if (t.maxFingers === 2 && !t.moved && performance.now() - t.start <= TAP_MAX_MS) hooks.onTwoFingerTap();
+        const quick = !t.moved && performance.now() - t.start <= TAP_MAX_MS;
+        if (quick && t.maxFingers === 2) hooks.onTwoFingerTap();
+        else if (quick && t.maxFingers === 3) hooks.onThreeFingerTap();
       }
     }
   }
@@ -271,12 +290,16 @@ export function attachInput(board: Board, hooks: InputHooks): () => void {
   }
 
   const prevent = (e: Event) => e.preventDefault();
+  const onLeave = (e: PointerEvent) => {
+    if (e.pointerType !== 'touch') board.showCursor(null);
+  };
 
   el.addEventListener('pointerdown', onDown);
   el.addEventListener('pointermove', onMove);
   el.addEventListener('pointerup', onUp);
   el.addEventListener('pointercancel', onUp);
   el.addEventListener('lostpointercapture', onUp);
+  el.addEventListener('pointerleave', onLeave);
   el.addEventListener('wheel', onWheel, { passive: false });
   el.addEventListener('contextmenu', prevent);
   // iOS Safari: evita el zoom de página y la lupa al dibujar.
@@ -291,6 +314,7 @@ export function attachInput(board: Board, hooks: InputHooks): () => void {
     el.removeEventListener('pointerup', onUp);
     el.removeEventListener('pointercancel', onUp);
     el.removeEventListener('lostpointercapture', onUp);
+    el.removeEventListener('pointerleave', onLeave);
     el.removeEventListener('wheel', onWheel);
     el.removeEventListener('contextmenu', prevent);
     el.removeEventListener('touchstart', prevent);

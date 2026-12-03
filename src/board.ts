@@ -1,5 +1,5 @@
 import { uuid } from './device';
-import type { NoteContent, Stroke, TextBox, Tool } from './types';
+import type { NoteContent, NoteMode, Stroke, TextBox, Tool } from './types';
 
 interface View {
   /** pantalla = mundo * s + (x, y) */
@@ -12,7 +12,9 @@ type Removed = { stroke: Stroke; index: number }[];
 
 type Action =
   | { kind: 'add'; stroke: Stroke }
-  | { kind: 'remove'; items: Removed }
+  | { kind: 'remove'; items: Removed; texts?: TextBox[] }
+  /** Elementos arrastrados a otro sitio. */
+  | { kind: 'move'; strokes: Stroke[]; textIds: string[]; dx: number; dy: number }
   /** Crear (before = null), editar o borrar (after = null) un texto. */
   | { kind: 'text'; before: TextBox | null; after: TextBox | null }
   /** Escritura a mano convertida en texto: se quitan trazos y se añade un texto. */
@@ -23,6 +25,38 @@ export interface BBox {
   minY: number;
   maxX: number;
   maxY: number;
+}
+
+/** Tamaño de página del cuaderno (unidades del lienzo, proporción A4). */
+export const PAGE_W = 820;
+export const PAGE_H = 1160;
+const PAGE_GAP = 48;
+const PAGE_PITCH = PAGE_H + PAGE_GAP;
+const LINE_GAP = 34;
+const LINE_TOP = 120;
+const MARGIN_X = 84;
+
+export type SizedTool = 'pen' | 'highlighter' | 'eraser' | 'text';
+export const SIZE_RANGE: Record<SizedTool, [number, number]> = {
+  pen: [1, 30],
+  highlighter: [6, 80],
+  eraser: [8, 120],
+  text: [12, 96],
+};
+const DEFAULT_SIZES: Record<SizedTool, number> = { pen: 3, highlighter: 18, eraser: 24, text: 28 };
+
+function loadSizes(): Record<SizedTool, number> {
+  try {
+    const saved = JSON.parse(localStorage.getItem('recdib.sizes') ?? '{}');
+    const out = { ...DEFAULT_SIZES };
+    for (const k of Object.keys(out) as SizedTool[]) {
+      const v = Number(saved[k]);
+      if (Number.isFinite(v)) out[k] = Math.min(SIZE_RANGE[k][1], Math.max(SIZE_RANGE[k][0], v));
+    }
+    return out;
+  } catch {
+    return { ...DEFAULT_SIZES };
+  }
 }
 
 const MIN_SCALE = 0.2;
@@ -53,6 +87,15 @@ export class Board {
   /** Rectángulo de selección en curso, en coordenadas de pantalla. */
   private selRect: { x0: number; y0: number; x1: number; y1: number } | null = null;
   private selection = new Set<Stroke>();
+  private selTexts = new Set<string>();
+  /** Arrastre de la selección: último punto (mundo) y desplazamiento total. */
+  private moving: { lx: number; ly: number; dx: number; dy: number } | null = null;
+  /** Círculo que muestra el tamaño del borrador/bolígrafo bajo el puntero (pantalla). */
+  private cursor: { x: number; y: number } | null = null;
+  private mode: NoteMode = 'canvas';
+  /** Grabaciones por página (número de página → cantidad), para marcarlas. */
+  private pageMarks = new Map<number, number>();
+  private needsFit = true;
   /** Texto que se está editando: no se pinta en el lienzo (lo cubre el editor). */
   private editingId: string | null = null;
 
@@ -62,7 +105,8 @@ export class Board {
 
   tool: Tool = 'pen';
   color = '#1b1b1f';
-  width = 3;
+  /** Tamaño por herramienta: grosor (bolígrafo, resaltador), diámetro en pantalla (borrador), letra (texto). */
+  readonly sizes = loadSizes();
 
   /** Se llama cuando cambia el contenido (no la vista). */
   onChange: () => void = () => {};
@@ -90,20 +134,100 @@ export class Board {
   setContent(c: NoteContent, keepView = false): void {
     this.strokes = c.strokes.map((s) => ({ ...s, pts: s.pts.slice() }));
     this.texts = (c.texts ?? []).map((t) => ({ ...t }));
+    const prevMode = this.mode;
+    this.mode = c.mode === 'notebook' ? 'notebook' : 'canvas';
+    if (prevMode !== this.mode) keepView = false;
     this.undoStack = [];
     this.redoStack = [];
     this.current = null;
     this.erasing = null;
     this.selRect = null;
     this.editingId = null;
+    this.moving = null;
     this.clearSelection();
-    if (!keepView) this.view = { x: 0, y: 0, s: 1 };
+    if (!keepView) this.fitView();
     this.onHistory();
     this.invalidate();
   }
 
   getContent(): NoteContent {
-    return { v: 1, strokes: this.strokes, texts: this.texts };
+    const c: NoteContent = { v: 1, strokes: this.strokes, texts: this.texts };
+    if (this.mode === 'notebook') c.mode = 'notebook';
+    return c;
+  }
+
+  // ───────── Tamaños ─────────
+
+  setSize(t: SizedTool, v: number): void {
+    const [lo, hi] = SIZE_RANGE[t];
+    this.sizes[t] = Math.min(hi, Math.max(lo, Math.round(v)));
+    try {
+      localStorage.setItem('recdib.sizes', JSON.stringify(this.sizes));
+    } catch {
+      /* sin almacenamiento */
+    }
+    this.liveDirty = true;
+    this.schedule();
+  }
+
+  /** Muestra (o quita con null) el círculo del tamaño bajo el puntero. */
+  showCursor(sx: number | null, sy = 0): void {
+    const next = sx === null ? null : { x: sx, y: sy };
+    if (!next && !this.cursor) return;
+    this.cursor = next;
+    this.liveDirty = true;
+    this.schedule();
+  }
+
+  /** Diámetro en pantalla del círculo de la herramienta actual (0 = no se muestra). */
+  private cursorDiameter(): number {
+    if (this.tool === 'eraser') return this.sizes.eraser;
+    if (this.tool === 'pen') return this.sizes.pen * this.view.s;
+    if (this.tool === 'highlighter') return this.sizes.highlighter * this.view.s;
+    return 0;
+  }
+
+  // ───────── Cuaderno / lienzo ─────────
+
+  get noteMode(): NoteMode {
+    return this.mode;
+  }
+
+  setMode(m: NoteMode): void {
+    if (m === this.mode) return;
+    this.mode = m;
+    this.fitView();
+    this.onChange();
+  }
+
+  /** Páginas que se dibujan: las usadas y una en blanco al final. */
+  get pageCount(): number {
+    let maxY = 0;
+    for (const s of this.strokes) maxY = Math.max(maxY, this.bbox(s).maxY);
+    for (const t of this.texts) maxY = Math.max(maxY, t.y + this.textSize(t).h);
+    let last = Math.max(0, Math.floor(maxY / PAGE_PITCH));
+    for (const p of this.pageMarks.keys()) last = Math.max(last, p - 1);
+    return last + 2;
+  }
+
+  /** Página (1, 2, …) que ocupa el centro de la pantalla; null en modo lienzo. */
+  currentPage(): number | null {
+    if (this.mode !== 'notebook') return null;
+    const [, y] = this.toWorld(this.w / 2, this.h / 2);
+    return Math.min(this.pageCount, Math.max(1, Math.floor(y / PAGE_PITCH) + 1));
+  }
+
+  /** Lleva la vista al principio de una página. */
+  goToPage(n: number): void {
+    if (this.mode !== 'notebook') return;
+    this.view.y = 16 - (n - 1) * PAGE_PITCH * this.view.s;
+    this.viewChanged();
+  }
+
+  setPageMarks(marks: Map<number, number>): void {
+    this.pageMarks = marks;
+    this.baseDirty = true;
+    this.schedule();
   }
 
   get canUndo(): boolean {
@@ -113,7 +237,7 @@ export class Board {
     return this.redoStack.length > 0;
   }
   get busy(): boolean {
-    return this.current !== null || this.erasing !== null || this.selRect !== null || this.editingId !== null;
+    return this.current !== null || this.erasing !== null || this.selRect !== null || this.editingId !== null || this.moving !== null;
   }
 
   // ───────── Coordenadas y vista ─────────
@@ -148,7 +272,29 @@ export class Board {
   }
 
   resetView(): void {
-    this.view = { x: 0, y: 0, s: 1 };
+    if (this.mode === 'notebook') {
+      // Encaja el ancho de la página y se queda en la página actual.
+      const page = this.currentPage() ?? 1;
+      this.fitView();
+      this.goToPage(page);
+      return;
+    }
+    this.fitView();
+  }
+
+  /** Vista inicial: en cuaderno, la página entera a lo ancho; en lienzo, escala 1. */
+  private fitView(): void {
+    if (!this.w) {
+      this.needsFit = true;
+      return;
+    }
+    this.needsFit = false;
+    if (this.mode === 'notebook') {
+      const s = Math.min(1.25, (this.w - 24) / PAGE_W);
+      this.view = { x: (this.w - PAGE_W * s) / 2, y: 16, s };
+    } else {
+      this.view = { x: 0, y: 0, s: 1 };
+    }
     this.viewChanged();
   }
 
@@ -170,7 +316,8 @@ export class Board {
       c.width = Math.max(1, Math.round(r.width * this.dpr));
       c.height = Math.max(1, Math.round(r.height * this.dpr));
     }
-    this.viewChanged();
+    if (this.needsFit && this.w > 0) this.fitView();
+    else this.viewChanged();
   }
 
   // ───────── Trazos ─────────
@@ -182,7 +329,7 @@ export class Board {
       id: uuid(),
       tool,
       color: this.color,
-      width: tool === 'highlighter' ? this.width * 5 : this.width,
+      width: this.sizes[tool],
       pts: [round(x), round(y), round2(pressure)],
     };
     this.liveDirty = true;
@@ -230,7 +377,7 @@ export class Board {
   eraseAt(sx: number, sy: number): void {
     if (!this.erasing) return;
     const [x, y] = this.toWorld(sx, sy);
-    const r = 10 / this.view.s;
+    const r = this.sizes.eraser / 2 / this.view.s;
     let changed = false;
     for (let i = this.strokes.length - 1; i >= 0; i--) {
       const s = this.strokes[i];
@@ -323,13 +470,24 @@ export class Board {
     this.schedule();
   }
 
-  /** Selecciona los trazos que tengan algún punto dentro del rectángulo. */
+  /**
+   * Selecciona los trazos con algún punto dentro del rectángulo y los textos
+   * que lo toquen. Un toque (sin arrastrar) selecciona el elemento de debajo.
+   */
   endSelect(): void {
     const r = this.selRect;
     this.selRect = null;
     if (!r) return;
+    if (Math.abs(r.x1 - r.x0) < 8 && Math.abs(r.y1 - r.y0) < 8) {
+      this.pickAt(r.x0, r.y0);
+      return;
+    }
     const [ax, ay] = this.toWorld(Math.min(r.x0, r.x1), Math.min(r.y0, r.y1));
     const [bx, by] = this.toWorld(Math.max(r.x0, r.x1), Math.max(r.y0, r.y1));
+    for (const t of this.texts) {
+      const { w, h } = this.textSize(t);
+      if (t.x <= bx && t.x + w >= ax && t.y <= by && t.y + h >= ay) this.selTexts.add(t.id);
+    }
     for (const s of this.strokes) {
       const b = this.bbox(s);
       if (b.maxX < ax || b.minX > bx || b.maxY < ay || b.minY > by) continue;
@@ -347,6 +505,88 @@ export class Board {
     this.onSelection();
   }
 
+  /** Selecciona el texto o trazo que hay bajo un punto (el de más arriba). */
+  private pickAt(sx: number, sy: number): void {
+    const t = this.textAt(sx, sy);
+    if (t) this.selTexts.add(t.id);
+    else {
+      const [x, y] = this.toWorld(sx, sy);
+      const r = 8 / this.view.s;
+      for (let i = this.strokes.length - 1; i >= 0; i--) {
+        const s = this.strokes[i];
+        if (hits(s, this.bbox(s), x, y, r)) {
+          this.selection.add(s);
+          break;
+        }
+      }
+    }
+    this.liveDirty = true;
+    this.schedule();
+    this.onSelection();
+  }
+
+  /** ¿Está este punto (pantalla) dentro de la caja de la selección? */
+  inSelection(sx: number, sy: number): boolean {
+    const b = this.selectionScreenBox();
+    const p = 14;
+    return !!b && sx >= b.minX - p && sx <= b.maxX + p && sy >= b.minY - p && sy <= b.maxY + p;
+  }
+
+  // ───────── Mover la selección ─────────
+
+  beginMove(sx: number, sy: number): void {
+    const [x, y] = this.toWorld(sx, sy);
+    this.moving = { lx: x, ly: y, dx: 0, dy: 0 };
+  }
+
+  updateMove(sx: number, sy: number): void {
+    const m = this.moving;
+    if (!m) return;
+    const [x, y] = this.toWorld(sx, sy);
+    const dx = x - m.lx;
+    const dy = y - m.ly;
+    m.lx = x;
+    m.ly = y;
+    m.dx += dx;
+    m.dy += dy;
+    this.translate([...this.selection], [...this.selTexts], dx, dy);
+  }
+
+  endMove(): void {
+    const m = this.moving;
+    this.moving = null;
+    if (!m) return;
+    // Redondea el total para que los puntos guardados queden limpios.
+    const dx = round(m.dx);
+    const dy = round(m.dy);
+    this.translate([...this.selection], [...this.selTexts], dx - m.dx, dy - m.dy);
+    if (!dx && !dy) return;
+    this.push({ kind: 'move', strokes: [...this.selection], textIds: [...this.selTexts], dx, dy });
+  }
+
+  private translate(strokes: Stroke[], textIds: string[], dx: number, dy: number): void {
+    if (!dx && !dy) return;
+    for (const s of strokes) {
+      const p = s.pts;
+      for (let i = 0; i < p.length; i += 3) {
+        p[i] = round(p[i] + dx);
+        p[i + 1] = round(p[i + 1] + dy);
+      }
+      this.bboxes.delete(s);
+    }
+    for (const id of textIds) {
+      const t = this.texts.find((x) => x.id === id);
+      if (t) {
+        t.x = round(t.x + dx);
+        t.y = round(t.y + dy);
+      }
+    }
+    this.baseDirty = true;
+    this.liveDirty = true;
+    this.schedule();
+    this.onView();
+  }
+
   cancelSelect(): void {
     this.selRect = null;
     this.liveDirty = true;
@@ -354,14 +594,20 @@ export class Board {
   }
 
   clearSelection(): void {
-    if (!this.selection.size) return;
+    if (!this.selection.size && !this.selTexts.size) return;
     this.selection.clear();
+    this.selTexts.clear();
     this.liveDirty = true;
     this.schedule();
     this.onSelection();
   }
 
   get selectionCount(): number {
+    return this.selection.size + this.selTexts.size;
+  }
+
+  /** Trazos seleccionados (los que se pueden pasar a texto). */
+  get selectedStrokeCount(): number {
     return this.selection.size;
   }
 
@@ -375,6 +621,20 @@ export class Board {
   }
 
   private selectionBox(): BBox | null {
+    const u = this.strokeSelectionBox() ?? { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+    for (const t of this.texts) {
+      if (!this.selTexts.has(t.id)) continue;
+      const { w, h } = this.textSize(t);
+      u.minX = Math.min(u.minX, t.x);
+      u.minY = Math.min(u.minY, t.y);
+      u.maxX = Math.max(u.maxX, t.x + w);
+      u.maxY = Math.max(u.maxY, t.y + h);
+    }
+    return Number.isFinite(u.minX) ? u : null;
+  }
+
+  /** Caja solo de los trazos seleccionados (OCR). */
+  private strokeSelectionBox(): BBox | null {
     if (!this.selection.size) return null;
     const u: BBox = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
     for (const s of this.selection) {
@@ -389,8 +649,10 @@ export class Board {
   }
 
   deleteSelection(): void {
+    const texts = this.texts.filter((t) => this.selTexts.has(t.id));
     const items = this.takeSelection();
-    if (items.length) this.push({ kind: 'remove', items });
+    for (const t of texts) this.putText(t.id, null);
+    if (items.length || texts.length) this.push({ kind: 'remove', items, texts });
   }
 
   /**
@@ -398,7 +660,7 @@ export class Board {
    * presión ni colores, a una escala cómoda para Tesseract.
    */
   renderSelectionForOcr(): HTMLCanvasElement | null {
-    const b = this.selectionBox();
+    const b = this.strokeSelectionBox();
     if (!b) return null;
     const bw = b.maxX - b.minX;
     const bh = b.maxY - b.minY;
@@ -442,7 +704,7 @@ export class Board {
 
   /** Sustituye los trazos seleccionados por un texto en su lugar. */
   convertSelection(text: string): TextBox | null {
-    const b = this.selectionBox();
+    const b = this.strokeSelectionBox();
     if (!b || !text.trim()) return null;
     const lines = text.split('\n').length;
     // Tamaño parecido al de la letra a mano original.
@@ -475,6 +737,7 @@ export class Board {
       }
     }
     this.selection.clear();
+    this.selTexts.clear();
     this.onSelection();
     this.baseDirty = true;
     this.liveDirty = true;
@@ -534,7 +797,13 @@ export class Board {
       case 'remove':
         if (reverse) this.reinsert(a.items);
         else this.dropStrokes(a.items);
+        for (const t of a.texts ?? []) this.putText(t.id, reverse ? t : null);
         break;
+      case 'move': {
+        const k = reverse ? -1 : 1;
+        this.translate(a.strokes, a.textIds, a.dx * k, a.dy * k);
+        break;
+      }
       case 'text': {
         const id = (a.after ?? a.before)!.id;
         this.putText(id, reverse ? a.before : a.after);
@@ -584,6 +853,7 @@ export class Board {
     this.prep(ctx);
     const [x0, y0] = this.toWorld(0, 0);
     const [x1, y1] = this.toWorld(this.w, this.h);
+    if (this.mode === 'notebook') this.renderPages(ctx, x0, y0, x1, y1);
     for (const s of this.strokes) {
       const b = this.bbox(s);
       const pad = s.width;
@@ -599,6 +869,64 @@ export class Board {
     }
   }
 
+  /** Fondo del cuaderno: hojas con renglones, margen, número y grabaciones. */
+  private renderPages(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number): void {
+    const s = this.view.s;
+    ctx.fillStyle = '#d9dde5';
+    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+    const n = this.pageCount;
+    const first = Math.max(0, Math.floor(y0 / PAGE_PITCH));
+    const last = Math.min(n - 1, Math.floor(y1 / PAGE_PITCH));
+    for (let i = first; i <= last; i++) {
+      const top = i * PAGE_PITCH;
+      ctx.save();
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.18)';
+      ctx.shadowBlur = 12 * s * this.dpr;
+      ctx.shadowOffsetY = 3 * s * this.dpr;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, top, PAGE_W, PAGE_H);
+      ctx.restore();
+      // Renglones.
+      ctx.strokeStyle = '#c5d8f0';
+      ctx.lineWidth = Math.max(1 / s, 1);
+      ctx.beginPath();
+      for (let y = top + LINE_TOP; y < top + PAGE_H - 40; y += LINE_GAP) {
+        ctx.moveTo(0, y);
+        ctx.lineTo(PAGE_W, y);
+      }
+      ctx.stroke();
+      // Margen.
+      ctx.strokeStyle = '#f0a8a8';
+      ctx.beginPath();
+      ctx.moveTo(MARGIN_X, top);
+      ctx.lineTo(MARGIN_X, top + PAGE_H);
+      ctx.stroke();
+      // Número de página.
+      ctx.fillStyle = '#9aa0ab';
+      ctx.font = `16px ${TEXT_FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(String(i + 1), PAGE_W / 2, top + PAGE_H - 22);
+      // Grabaciones hechas en esta página.
+      const recs = this.pageMarks.get(i + 1);
+      if (recs) {
+        const label = recs === 1 ? '🎙 1 grabación' : `🎙 ${recs} grabaciones`;
+        ctx.font = `600 15px ${TEXT_FONT}`;
+        const w = ctx.measureText(label).width + 22;
+        const bx = PAGE_W - w - 18;
+        const by = top + 16;
+        ctx.fillStyle = '#ffe3e6';
+        roundRect(ctx, bx, by, w, 30, 15);
+        ctx.fill();
+        ctx.fillStyle = '#c2255c';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, bx + 11, by + 15.5);
+      }
+      ctx.textAlign = 'left';
+    }
+  }
+
   private renderLive(): void {
     this.liveDirty = false;
     const ctx = this.cl;
@@ -611,6 +939,13 @@ export class Board {
       ctx.save();
       ctx.globalAlpha = 0.35;
       for (const s of this.selection) drawStroke(ctx, { ...s, color: '#4c7dff' });
+      ctx.fillStyle = '#4c7dff';
+      for (const t of this.texts) {
+        if (!this.selTexts.has(t.id)) continue;
+        const { w, h } = this.textSize(t);
+        ctx.globalAlpha = 0.12;
+        ctx.fillRect(t.x, t.y, w, h);
+      }
       ctx.restore();
       ctx.save();
       ctx.setLineDash([6 / this.view.s, 4 / this.view.s]);
@@ -633,6 +968,26 @@ export class Board {
       ctx.fillRect(x, y, Math.abs(r.x1 - r.x0), Math.abs(r.y1 - r.y0));
       ctx.strokeRect(x, y, Math.abs(r.x1 - r.x0), Math.abs(r.y1 - r.y0));
       ctx.setLineDash([]);
+    }
+
+    const c = this.cursor;
+    const d = this.cursorDiameter();
+    if (c && d > 0) {
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, Math.max(d / 2, 1.5), 0, Math.PI * 2);
+      if (this.tool === 'eraser') {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(30, 34, 44, 0.75)';
+        ctx.stroke();
+      } else {
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(30, 34, 44, 0.55)';
+        ctx.stroke();
+      }
     }
   }
 
@@ -713,6 +1068,16 @@ function constantPressure(p: number[]): boolean {
   const first = p[2];
   for (let i = 5; i < p.length; i += 3) if (p[i] !== first) return false;
   return true;
+}
+
+function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
 }
 
 function hits(s: Stroke, b: BBox, x: number, y: number, r: number): boolean {

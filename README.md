@@ -56,6 +56,18 @@ locales, la nota se actualiza sola.
   así que hace falta conexión. Está pensado para texto impreso: con letra de imprenta clara
   acierta, pero con cursiva o letra desordenada comete errores.
 
+## Cuaderno o lienzo
+
+Al crear una nota se elige **Cuaderno** (hojas con renglones una debajo de otra, con número de página) o **Lienzo** (espacio libre). Se puede cambiar en ⚙ Ajustes → Tipo de nota.
+
+En modo cuaderno cada grabación guarda la página visible al empezar a grabar: la hoja muestra «🎙 N grabaciones» y en el panel de grabaciones aparece «Pág. N» (tócalo para ir a esa página). Requiere la columna `page`: ejecuta una vez `supabase/migrations/002_recording_page.sql` en el SQL Editor (sin ella las grabaciones se guardan igual, sin página).
+
+## Seleccionar y mover, tamaños y gestos
+
+- **Seleccionar y mover**: toca un trazo o texto (o rodea varios con un rectángulo) y arrástralo desde dentro de la selección. Se puede deshacer.
+- **Tamaño**: el botón del punto (o tocar otra vez la herramienta activa) abre el tamaño del bolígrafo, resaltador, borrador o texto, con vista previa a la escala actual. Con ratón o stylus que pasa por encima se ve un círculo del tamaño real bajo el puntero.
+- **Dos dedos**: deshacer. **Tres dedos**: rehacer.
+
 ## Exportar grabaciones
 
 En el panel **Grabaciones** (☰), cada audio tiene:

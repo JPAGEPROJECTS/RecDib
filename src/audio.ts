@@ -117,7 +117,7 @@ export class Recorder {
   }
 }
 
-export async function uploadRecording(noteId: string, r: Recorded): Promise<RecordingRow> {
+export async function uploadRecording(noteId: string, r: Recorded, page: number | null = null): Promise<RecordingRow> {
   const uid = await currentUserId();
   const id = uuid();
   const path = `${uid}/${noteId}/${id}.${extensionFor(r.mimeType)}`;
@@ -126,18 +126,24 @@ export async function uploadRecording(noteId: string, r: Recorded): Promise<Reco
     upsert: false,
   });
   if (up.error) throw up.error;
-  const { data, error } = await sb
+  const row = {
+    id,
+    note_id: noteId,
+    storage_path: path,
+    mime_type: r.mimeType,
+    duration_ms: r.durationMs,
+    device_label: deviceLabel(),
+  };
+  let { data, error } = await sb
     .from('recdib_recordings')
-    .insert({
-      id,
-      note_id: noteId,
-      storage_path: path,
-      mime_type: r.mimeType,
-      duration_ms: r.durationMs,
-      device_label: deviceLabel(),
-    })
+    .insert(page === null ? row : ({ ...row, page } as typeof row))
     .select()
     .single();
+  // Base de datos sin la columna "page" (falta la migración): se guarda sin página.
+  if (error && page !== null && /page/.test(error.message ?? '')) {
+    console.warn('recdib_recordings.page no existe: ejecuta supabase/migrations/002_recording_page.sql');
+    ({ data, error } = await sb.from('recdib_recordings').insert(row).select().single());
+  }
   if (error) {
     await sb.storage.from('recdib-recordings').remove([path]);
     throw error;

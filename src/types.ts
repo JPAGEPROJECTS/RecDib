@@ -27,7 +27,11 @@ export interface NoteContent {
   strokes: Stroke[];
   /** Opcional: las notas anteriores a esta función no lo tienen. */
   texts?: TextBox[];
+  /** 'notebook': páginas como un cuaderno; 'canvas' (o ausente): lienzo infinito. */
+  mode?: NoteMode;
 }
+
+export type NoteMode = 'canvas' | 'notebook';
 
 export interface NoteMeta {
   id: string;
@@ -49,5 +53,7 @@ export interface RecordingRow {
   mime_type: string;
   duration_ms: number | null;
   device_label: string | null;
+  /** Página del cuaderno (1, 2, …) visible al empezar a grabar; null en modo lienzo. */
+  page?: number | null;
   created_at: string;
 }

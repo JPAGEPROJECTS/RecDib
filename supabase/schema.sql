@@ -49,8 +49,13 @@ create table if not exists public.recdib_recordings (
   mime_type    text not null,
   duration_ms  integer,
   device_label text,
+  -- Página del cuaderno visible al empezar a grabar (null en modo lienzo).
+  page         integer,
   created_at   timestamptz not null default now()
 );
+
+-- Para bases creadas antes de añadir la columna.
+alter table public.recdib_recordings add column if not exists page integer;
 
 create index if not exists recdib_recordings_note_idx on public.recdib_recordings (note_id, created_at);
 

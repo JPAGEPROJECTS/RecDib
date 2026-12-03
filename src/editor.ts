@@ -1,4 +1,4 @@
-import { Board, TEXT_LINE } from './board';
+import { Board, SIZE_RANGE, TEXT_LINE, type SizedTool } from './board';
 import { attachInput } from './input';
 import { fingerDraws, penSeen, sessionId, setFingerDraws, uuid } from './device';
 import { recognizeHandwriting } from './ocr';
@@ -15,13 +15,22 @@ import {
 } from './audio';
 import { choose, h, icon, iconButton, relTime, toast } from './ui';
 import { canShareFiles, downloadAllRecordings, downloadRecording, shareRecording } from './export';
-import type { NoteMeta, RecordingRow, TextBox, Tool } from './types';
+import type { NoteMeta, NoteMode, RecordingRow, TextBox, Tool } from './types';
 
 const COLORS = ['#1b1b1f', '#e03131', '#1971c2', '#2f9e44', '#f08c00', '#ae3ec9'];
-const WIDTHS = [2, 4, 8];
 const AUTOSAVE_MS = 1500;
-/** Tamaño de letra (unidades del lienzo) según el grosor elegido. */
-const TEXT_SIZES: Record<number, number> = { 2: 20, 4: 28, 8: 40 };
+const SIZE_NAMES: Record<SizedTool, string> = {
+  pen: 'Grosor del bolígrafo',
+  highlighter: 'Grosor del resaltador',
+  eraser: 'Tamaño del borrador',
+  text: 'Tamaño de letra',
+};
+const SIZE_PRESETS: Record<SizedTool, number[]> = {
+  pen: [2, 3, 5, 8, 14],
+  highlighter: [10, 18, 28, 44],
+  eraser: [12, 24, 48, 80],
+  text: [18, 28, 40, 60],
+};
 
 type Status = 'saved' | 'dirty' | 'saving' | 'offline' | 'conflict';
 
@@ -64,7 +73,11 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
 
   const toolButtons = new Map<Tool, HTMLButtonElement>();
   const toolBtn = (t: Tool, ico: string, label: string, order: number) => {
-    const b = iconButton(ico, label, () => setTool(t), 'tool');
+    const b = iconButton(ico, label, () => {
+      // Tocar la herramienta ya elegida abre su tamaño.
+      if (board.tool === t && t in SIZE_RANGE) togglePanel('size');
+      else setTool(t);
+    }, 'tool');
     b.style.order = String(order);
     toolButtons.set(t, b);
     return b;
@@ -103,29 +116,16 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     colorWrap.append(b);
   }
 
-  const widthWrap = h('div', { class: 'widths', role: 'group', 'aria-label': 'Grosor' });
-  widthWrap.style.order = '30';
-  for (const w of WIDTHS) {
-    const b = h('button', {
-      class: 'width',
-      type: 'button',
-      'aria-label': `Grosor ${w}`,
-      onclick: () => {
-        board.width = w;
-        if (edit) restyleText();
-        refresh();
-      },
-    });
-    b.style.setProperty('--w', `${Math.min(18, w * 2)}px`);
-    b.dataset.width = String(w);
-    widthWrap.append(b);
-  }
+  // Tamaño de la herramienta actual: muestra un punto del tamaño elegido.
+  const sizeBtn = h('button', { class: 'ib size-btn', type: 'button', 'aria-label': 'Tamaño', title: 'Tamaño' });
+  sizeBtn.style.order = '30';
+  sizeBtn.addEventListener('click', () => togglePanel('size'));
 
   const recsBtn = iconButton('list', 'Grabaciones', () => togglePanel('recs'));
   recsBtn.style.order = '51';
   const fitBtn = iconButton('fit', 'Restablecer vista', () => board.resetView());
   fitBtn.style.order = '60';
-  const settingsBtn = iconButton('settings', 'Ajustes de entrada', () => togglePanel('settings'));
+  const settingsBtn = iconButton('settings', 'Ajustes', () => togglePanel('settings'));
   settingsBtn.style.order = '61';
   const backBtn = iconButton('back', 'Volver a las notas', () => void leave());
   backBtn.style.order = '0';
@@ -160,10 +160,10 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     { class: 'tb-extra' },
     titleInput,
     toolBtn('highlighter', 'highlighter', 'Resaltador', 11),
-    toolBtn('select', 'select', 'Seleccionar (para pasar a texto)', 14),
-    toolBtn('pan', 'hand', 'Mover', 15),
+    toolBtn('select', 'select', 'Seleccionar y mover', 14),
+    toolBtn('pan', 'hand', 'Desplazar la vista', 15),
     colorWrap,
-    widthWrap,
+    sizeBtn,
     redoBtn,
     recsBtn,
     fitBtn,
@@ -173,7 +173,9 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
 
   const banner = h('div', { class: 'banner', hidden: true, role: 'alert' });
   const recsPanel = h('div', { class: 'panel', hidden: true, 'aria-label': 'Grabaciones' });
-  const settingsPanel = h('div', { class: 'panel', hidden: true, 'aria-label': 'Ajustes de entrada' });
+  const settingsPanel = h('div', { class: 'panel', hidden: true, 'aria-label': 'Ajustes' });
+  const sizePanel = h('div', { class: 'panel size-panel', hidden: true, 'aria-label': 'Tamaño' });
+  const pageInd = h('div', { class: 'page-ind', hidden: true, 'aria-live': 'polite' });
 
   // Barra flotante de la selección: pasar a texto o borrar.
   const convertBtn = h('button', { class: 'btn primary', type: 'button', html: `${icon('textScan')}<span>Pasar a texto</span>` });
@@ -186,7 +188,7 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     iconButton('x', 'Quitar selección', () => board.clearSelection()),
   );
 
-  const stage = h('div', { class: 'stage' }, board.el, selBar, banner, recsPanel, settingsPanel);
+  const stage = h('div', { class: 'stage' }, board.el, pageInd, selBar, banner, recsPanel, settingsPanel, sizePanel);
   const screen = h('div', { class: 'editor' }, bar, stage);
   root.replaceChildren(screen);
 
@@ -199,6 +201,10 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     if (t !== 'select') board.clearSelection();
     if (edit && t !== 'text') closeText();
     board.tool = t;
+    if (!sizePanel.hidden) {
+      if (t in SIZE_RANGE) renderSize();
+      else closePanels();
+    }
     // En teléfono, al elegir herramienta se cierra la hoja para dejar libre el lienzo.
     bar.classList.remove('open');
     moreBtn.setAttribute('aria-expanded', 'false');
@@ -215,7 +221,7 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     if (edit) closeText();
     const draft: TextBox = existing
       ? { ...existing }
-      : { id: uuid(), x, y, text: '', size: TEXT_SIZES[board.width] ?? 28, color: board.color };
+      : { id: uuid(), x, y, text: '', size: board.sizes.text, color: board.color };
     const ta = h('textarea', {
       class: 'text-edit',
       rows: 1,
@@ -266,7 +272,7 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
   function restyleText(): void {
     if (!edit) return;
     edit.draft.color = board.color;
-    edit.draft.size = TEXT_SIZES[board.width] ?? edit.draft.size;
+    edit.draft.size = board.sizes.text;
     layoutText();
   }
 
@@ -285,6 +291,8 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     const box = board.selectionScreenBox();
     selBar.hidden = !box;
     if (!box) return;
+    // "Pasar a texto" solo tiene sentido con escritura a mano seleccionada.
+    convertBtn.hidden = !board.selectedStrokeCount;
     const sw = stage.clientWidth;
     const bw = selBar.offsetWidth;
     const bh = selBar.offsetHeight;
@@ -371,9 +379,13 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     for (const b of colorWrap.children) {
       (b as HTMLElement).setAttribute('aria-pressed', String((b as HTMLElement).dataset.color === board.color));
     }
-    for (const b of widthWrap.children) {
-      (b as HTMLElement).setAttribute('aria-pressed', String((b as HTMLElement).dataset.width === String(board.width)));
-    }
+    const st = sizedTool();
+    const v = board.sizes[st];
+    const [, hi] = SIZE_RANGE[st];
+    sizeBtn.style.setProperty('--d', `${Math.round(4 + (v / hi) * 18)}px`);
+    sizeBtn.dataset.kind = st;
+    sizeBtn.title = `${SIZE_NAMES[st]}: ${v}`;
+    sizeBtn.setAttribute('aria-label', `${SIZE_NAMES[st]}: ${v}`);
     undoBtn.disabled = !board.canUndo;
     redoBtn.disabled = !board.canRedo;
     board.el.dataset.tool = board.tool;
@@ -391,13 +403,30 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     statusEl.dataset.s = s;
   }
 
+  /** Herramienta cuyo tamaño muestra el control (con mano o selección: el bolígrafo). */
+  function sizedTool(): SizedTool {
+    const t = board.tool;
+    return t === 'pen' || t === 'highlighter' || t === 'eraser' || t === 'text' ? t : 'pen';
+  }
+
+  function updatePageInd(): void {
+    const p = board.currentPage();
+    pageInd.hidden = p === null;
+    if (p !== null) pageInd.textContent = `Página ${p} de ${board.pageCount}`;
+  }
+
   board.onHistory = refresh;
-  board.onChange = markChanged;
+  board.onChange = () => {
+    markChanged();
+    updatePageInd();
+  };
   board.onSelection = () => requestAnimationFrame(placeSelBar);
   board.onView = () => {
     layoutText();
     placeSelBar();
+    updatePageInd();
   };
+  updatePageInd();
   refresh();
   setStatus('saved');
 
@@ -464,6 +493,7 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     title = fresh.title;
     titleInput.value = fresh.title;
     board.setContent(fresh.content, true);
+    void loadPageMarks();
     savedSeq = changeSeq;
     remoteNewer = null;
     hideBanner();
@@ -628,7 +658,7 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
       }
       const hit = board.textAt(x, y);
       if (hit) return openText(hit, 0, 0);
-      const size = TEXT_SIZES[board.width] ?? 28;
+      const size = board.sizes.text;
       const [wx, wy] = board.toWorld(x, y);
       // El toque queda a la altura de la primera línea.
       openText(null, Math.round(wx), Math.round(wy - (size * TEXT_LINE) / 2));
@@ -638,6 +668,13 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
       if (board.canUndo) {
         board.undo();
         toast('Deshecho', 1200);
+      }
+    },
+    onThreeFingerTap: () => {
+      if (edit) return;
+      if (board.canRedo) {
+        board.redo();
+        toast('Rehecho', 1200);
       }
     },
     onPenDetected: () => {
@@ -651,12 +688,14 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
   function closePanels(): void {
     recsPanel.hidden = true;
     settingsPanel.hidden = true;
+    sizePanel.hidden = true;
     recsBtn.setAttribute('aria-pressed', 'false');
     settingsBtn.setAttribute('aria-pressed', 'false');
+    sizeBtn.setAttribute('aria-pressed', 'false');
   }
 
-  function togglePanel(which: 'recs' | 'settings'): void {
-    const panel = which === 'recs' ? recsPanel : settingsPanel;
+  function togglePanel(which: 'recs' | 'settings' | 'size'): void {
+    const panel = which === 'recs' ? recsPanel : which === 'size' ? sizePanel : settingsPanel;
     const wasOpen = !panel.hidden;
     closePanels();
     if (wasOpen) return;
@@ -664,9 +703,57 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     bar.classList.remove('open');
     moreBtn.setAttribute('aria-expanded', 'false');
     panel.hidden = false;
-    (which === 'recs' ? recsBtn : settingsBtn).setAttribute('aria-pressed', 'true');
+    (which === 'recs' ? recsBtn : which === 'size' ? sizeBtn : settingsBtn).setAttribute('aria-pressed', 'true');
     if (which === 'recs') void renderRecordings();
+    else if (which === 'size') renderSize();
     else renderSettings();
+  }
+
+  /** Control de tamaño: vista previa a la escala actual, deslizador y tamaños rápidos. */
+  function renderSize(): void {
+    const t = sizedTool();
+    const [lo, hi] = SIZE_RANGE[t];
+    const preview = h('div', { class: 'size-preview' });
+    const dot = h('div', { class: `size-dot ${t}` });
+    preview.append(dot);
+    const value = h('output', { class: 'size-value' });
+    const range = h('input', { type: 'range', min: lo, max: hi, step: 1, 'aria-label': SIZE_NAMES[t] });
+    range.value = String(board.sizes[t]);
+    const presets = h('div', { class: 'size-presets' });
+    const paint = () => {
+      const v = board.sizes[t];
+      const z = board.zoom;
+      // El borrador se mide en pantalla; lo demás se ve tal cual a este zoom.
+      const d = t === 'eraser' ? v : v * z;
+      const shown = Math.min(110, Math.max(2, d));
+      if (t === 'text') {
+        dot.textContent = 'Aa';
+        dot.style.fontSize = `${Math.min(90, v * z)}px`;
+        dot.style.color = board.color;
+      } else {
+        dot.style.width = dot.style.height = `${shown}px`;
+        dot.style.background = t === 'eraser' ? '' : board.color;
+      }
+      value.textContent = t === 'eraser' ? `${v} px` : `${v}${z !== 1 ? ` · zoom ${Math.round(z * 100)} %` : ''}`;
+      range.value = String(v);
+      for (const b of presets.children) {
+        (b as HTMLElement).setAttribute('aria-pressed', String((b as HTMLElement).dataset.v === String(v)));
+      }
+    };
+    const set = (v: number) => {
+      board.setSize(t, v);
+      if (t === 'text' && edit) restyleText();
+      paint();
+      refresh();
+    };
+    range.addEventListener('input', () => set(Number(range.value)));
+    for (const v of SIZE_PRESETS[t]) {
+      const b = h('button', { class: 'btn size-preset', type: 'button', onclick: () => set(v) }, String(v));
+      b.dataset.v = String(v);
+      presets.append(b);
+    }
+    sizePanel.replaceChildren(panelHead(SIZE_NAMES[t]), preview, h('div', { class: 'size-row' }, range, value), presets);
+    paint();
   }
 
   const panelHead = (text: string) =>
@@ -676,8 +763,22 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     const cb = h('input', { type: 'checkbox', id: 'finger-draw' });
     cb.checked = fingerDraws();
     cb.addEventListener('change', () => setFingerDraws(cb.checked));
+    const modeBtn = (m: NoteMode, label: string) =>
+      h('button', {
+        class: 'btn seg',
+        type: 'button',
+        'aria-pressed': String(board.noteMode === m),
+        onclick: () => {
+          board.setMode(m);
+          void loadPageMarks();
+          renderSettings();
+        },
+      }, label);
     settingsPanel.replaceChildren(
-      panelHead('Entrada'),
+      panelHead('Ajustes'),
+      h('h4', {}, 'Tipo de nota'),
+      h('div', { class: 'segmented', role: 'group', 'aria-label': 'Tipo de nota' }, modeBtn('notebook', 'Cuaderno'), modeBtn('canvas', 'Lienzo')),
+      h('h4', {}, 'Entrada'),
       h('label', { class: 'check', for: 'finger-draw' }, cb, h('span', {}, 'Dibujar con el dedo')),
       h(
         'p',
@@ -686,7 +787,8 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
           ? 'Se detectó un stylus en este dispositivo: el dedo solo mueve y hace zoom (rechazo de palma), salvo que actives la opción.'
           : 'No se ha detectado stylus: un dedo dibuja, dos dedos mueven y hacen zoom.',
       ),
-      h('p', { class: 'hint' }, 'Toque rápido con dos dedos: deshacer.'),
+      h('p', { class: 'hint' }, 'Toque rápido con dos dedos: deshacer. Con tres dedos: rehacer.'),
+      h('p', { class: 'hint' }, 'Para mover algo: herramienta Seleccionar, toca el elemento (o rodea varios) y arrástralo.'),
       h('p', { class: 'hint' }, 'Ratón: arrastra con la rueda pulsada o con Espacio para mover; Ctrl + rueda para zoom.'),
     );
   }
@@ -698,6 +800,7 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     let rows: RecordingRow[];
     try {
       rows = await listRecordings(noteId);
+      setMarks(rows);
     } catch {
       recsPanel.replaceChildren(panelHead('Grabaciones'), h('p', { class: 'hint' }, 'No se pudieron cargar.'));
       return;
@@ -737,6 +840,18 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
         h(
           'div',
           { class: 'rec-meta' },
+          r.page
+            ? h('button', {
+                class: 'page-chip',
+                type: 'button',
+                title: `Ir a la página ${r.page}`,
+                onclick: () => {
+                  if (board.noteMode !== 'notebook') return toast('Cambia a Cuaderno en Ajustes para ver las páginas.');
+                  board.goToPage(r.page!);
+                  if (matchMedia('(max-width: 640px)').matches) closePanels();
+                },
+              }, `Pág. ${r.page}`)
+            : '',
           h('strong', {}, formatDuration(r.duration_ms ?? 0)),
           h('span', {}, ` · ${fmt} · ${r.device_label ?? ''} · ${relTime(r.created_at)}`),
         ),
@@ -768,6 +883,7 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
             ], false);
             if (!ok) return;
             await deleteRecording(r).catch(() => toast('No se pudo borrar.'));
+            void loadPageMarks();
             void renderRecordings();
           }),
         ),
@@ -804,6 +920,24 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
 
   const recorder = new Recorder();
   let recTick = 0;
+  /** Página visible al empezar a grabar (modo cuaderno). */
+  let recPage: number | null = null;
+
+  function setMarks(rows: RecordingRow[]): void {
+    const marks = new Map<number, number>();
+    for (const r of rows) if (r.page) marks.set(r.page, (marks.get(r.page) ?? 0) + 1);
+    board.setPageMarks(board.noteMode === 'notebook' ? marks : new Map());
+    updatePageInd();
+  }
+
+  async function loadPageMarks(): Promise<void> {
+    try {
+      setMarks(await listRecordings(noteId));
+    } catch {
+      /* sin conexión: sin marcas */
+    }
+  }
+  void loadPageMarks();
 
   async function toggleRecording(): Promise<void> {
     if (!recorder.recording) {
@@ -813,6 +947,8 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
         toast(err instanceof Error && err.name !== 'NotAllowedError' ? err.message : 'Permite el acceso al micrófono para grabar.');
         return;
       }
+      recPage = board.currentPage();
+      if (recPage !== null) toast(`Grabando en la página ${recPage}.`);
       recBtn.classList.add('on');
       recBtn.setAttribute('aria-label', 'Detener grabación');
       recBtn.innerHTML = `${icon('stop')}<span class="rec-time">0:00</span>`;
@@ -834,9 +970,10 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     recBtn.disabled = true;
     toast('Subiendo grabación…');
     try {
-      await uploadRecording(noteId, rec);
-      toast('Grabación guardada.');
+      await uploadRecording(noteId, rec, recPage);
+      toast(recPage !== null ? `Grabación guardada en la página ${recPage}.` : 'Grabación guardada.');
       if (!recsPanel.hidden) void renderRecordings();
+      else void loadPageMarks();
     } catch (err) {
       console.error(err);
       toast('No se pudo subir la grabación.');

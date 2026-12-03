@@ -1,6 +1,6 @@
 import { sb } from './supabase';
 import { sessionId, deviceLabel } from './device';
-import type { NoteContent, NoteMeta, NoteRow } from './types';
+import type { NoteContent, NoteMeta, NoteMode, NoteRow } from './types';
 
 const META = 'id, title, version, updated_at, updated_by_device, updated_by_label';
 
@@ -10,10 +10,11 @@ export async function listNotes(): Promise<NoteMeta[]> {
   return data as NoteMeta[];
 }
 
-export async function createNote(): Promise<NoteRow> {
+export async function createNote(mode: NoteMode = 'canvas'): Promise<NoteRow> {
+  const content: NoteContent = { v: 1, strokes: [], ...(mode === 'notebook' ? { mode } : {}) };
   const { data, error } = await sb
     .from('recdib_notes')
-    .insert({ updated_by_device: sessionId, updated_by_label: deviceLabel() })
+    .insert({ content, updated_by_device: sessionId, updated_by_label: deviceLabel() })
     .select(`${META}, content`)
     .single();
   if (error) throw error;

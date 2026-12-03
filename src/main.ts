@@ -1,6 +1,7 @@
 import './style.css';
 import { configured, sb } from './supabase';
 import { createNote, deleteNote, listNotes } from './notes';
+import type { NoteMode } from './types';
 import { openEditor } from './editor';
 import { choose, h, icon, iconButton, relTime, toast } from './ui';
 import { initPwa, install, installMode, onInstallChange } from './pwa';
@@ -68,9 +69,20 @@ async function renderList(): Promise<void> {
     type: 'button',
     html: `${icon('plus')}<span>Nueva nota</span>`,
     onclick: async () => {
+      const mode = await choose<NoteMode | null>(
+        'Nueva nota',
+        'Cuaderno: hojas con renglones una debajo de otra; cada grabación queda marcada en su página. Lienzo: espacio libre sin límites.',
+        [
+          { label: 'Cuaderno', value: 'notebook', kind: 'primary' },
+          { label: 'Lienzo', value: 'canvas' },
+          { label: 'Cancelar', value: null },
+        ],
+        null,
+      );
+      if (!mode) return;
       newBtn.disabled = true;
       try {
-        const n = await createNote();
+        const n = await createNote(mode);
         location.hash = `#/note/${n.id}`;
       } catch {
         toast('No se pudo crear la nota.');
