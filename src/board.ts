@@ -96,6 +96,8 @@ export class Board {
   /** Grabaciones por página (número de página → cantidad), para marcarlas. */
   private pageMarks = new Map<number, number>();
   private needsFit = true;
+  /** Página que se ve en modo cuaderno (0, 1, …): se muestra una sola hoja. */
+  private page = 0;
   /** Texto que se está editando: no se pinta en el lienzo (lo cubre el editor). */
   private editingId: string | null = null;
 
@@ -137,6 +139,7 @@ export class Board {
     const prevMode = this.mode;
     this.mode = c.mode === 'notebook' ? 'notebook' : 'canvas';
     if (prevMode !== this.mode) keepView = false;
+    if (!keepView) this.page = 0;
     this.undoStack = [];
     this.redoStack = [];
     this.current = null;
@@ -210,18 +213,37 @@ export class Board {
     return last + 2;
   }
 
-  /** Página (1, 2, …) que ocupa el centro de la pantalla; null en modo lienzo. */
+  /** Página (1, 2, …) que se está viendo; null en modo lienzo. */
   currentPage(): number | null {
-    if (this.mode !== 'notebook') return null;
-    const [, y] = this.toWorld(this.w / 2, this.h / 2);
-    return Math.min(this.pageCount, Math.max(1, Math.floor(y / PAGE_PITCH) + 1));
+    return this.mode === 'notebook' ? this.page + 1 : null;
   }
 
-  /** Lleva la vista al principio de una página. */
+  /** Muestra otra página entera (pasar hoja). */
   goToPage(n: number): void {
     if (this.mode !== 'notebook') return;
-    this.view.y = 16 - (n - 1) * PAGE_PITCH * this.view.s;
-    this.viewChanged();
+    this.page = Math.min(this.pageCount, Math.max(1, Math.round(n))) - 1;
+    this.fitView();
+  }
+
+  /** Pasa a la hoja siguiente (+1) o anterior (−1). Devuelve si cambió. */
+  flipPage(dir: 1 | -1): boolean {
+    const cur = this.page + 1;
+    const next = Math.min(this.pageCount, Math.max(1, cur + dir));
+    if (next === cur) return false;
+    this.goToPage(next);
+    return true;
+  }
+
+  /** ¿La hoja se ve entera (sin zoom de más)? Entonces deslizar pasa de página. */
+  get atPageFit(): boolean {
+    return this.mode === 'notebook' && this.view.s <= this.pageFitScale() * 1.08;
+  }
+
+  /** Espacio que se deja abajo para la barra de páginas. */
+  private static readonly NAV_SPACE = 64;
+
+  private pageFitScale(): number {
+    return Math.max(0.05, Math.min(1.5, (this.w - 24) / PAGE_W, (this.h - 20 - Board.NAV_SPACE) / PAGE_H));
   }
 
   setPageMarks(marks: Map<number, number>): void {
@@ -272,17 +294,10 @@ export class Board {
   }
 
   resetView(): void {
-    if (this.mode === 'notebook') {
-      // Encaja el ancho de la página y se queda en la página actual.
-      const page = this.currentPage() ?? 1;
-      this.fitView();
-      this.goToPage(page);
-      return;
-    }
     this.fitView();
   }
 
-  /** Vista inicial: en cuaderno, la página entera a lo ancho; en lienzo, escala 1. */
+  /** Vista inicial: en cuaderno, la hoja actual entera y centrada; en lienzo, escala 1. */
   private fitView(): void {
     if (!this.w) {
       this.needsFit = true;
@@ -290,8 +305,10 @@ export class Board {
     }
     this.needsFit = false;
     if (this.mode === 'notebook') {
-      const s = Math.min(1.25, (this.w - 24) / PAGE_W);
-      this.view = { x: (this.w - PAGE_W * s) / 2, y: 16, s };
+      const s = this.pageFitScale();
+      const top = this.page * PAGE_PITCH * s;
+      const y = Math.max(10, (this.h - Board.NAV_SPACE - PAGE_H * s) / 2);
+      this.view = { x: (this.w - PAGE_W * s) / 2, y: y - top, s };
     } else {
       this.view = { x: 0, y: 0, s: 1 };
     }
@@ -853,7 +870,15 @@ export class Board {
     this.prep(ctx);
     const [x0, y0] = this.toWorld(0, 0);
     const [x1, y1] = this.toWorld(this.w, this.h);
-    if (this.mode === 'notebook') this.renderPages(ctx, x0, y0, x1, y1);
+    const notebook = this.mode === 'notebook';
+    if (notebook) {
+      this.renderPages(ctx, x0, y0, x1, y1);
+      // Solo se ve la hoja actual: lo de otras hojas queda recortado.
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, this.page * PAGE_PITCH, PAGE_W, PAGE_H);
+      ctx.clip();
+    }
     for (const s of this.strokes) {
       const b = this.bbox(s);
       const pad = s.width;
@@ -867,6 +892,7 @@ export class Board {
       ctx.fillStyle = t.color;
       t.text.split('\n').forEach((line, i) => ctx.fillText(line, t.x, t.y + i * t.size * TEXT_LINE));
     }
+    if (notebook) ctx.restore();
   }
 
   /** Fondo del cuaderno: hojas con renglones, margen, número y grabaciones. */
@@ -874,10 +900,7 @@ export class Board {
     const s = this.view.s;
     ctx.fillStyle = '#d9dde5';
     ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-    const n = this.pageCount;
-    const first = Math.max(0, Math.floor(y0 / PAGE_PITCH));
-    const last = Math.min(n - 1, Math.floor(y1 / PAGE_PITCH));
-    for (let i = first; i <= last; i++) {
+    for (let i = this.page; i <= this.page; i++) {
       const top = i * PAGE_PITCH;
       ctx.save();
       ctx.shadowColor = 'rgba(0, 0, 0, 0.18)';

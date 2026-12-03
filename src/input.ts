@@ -57,6 +57,11 @@ export function attachInput(board: Board, hooks: InputHooks): () => void {
 
   /** Gesto táctil de mover/zoom. */
   let gesture: { mid: TouchPt; dist: number } | null = null;
+  /** Desplazamiento total del gesto táctil (para pasar hoja en el cuaderno). */
+  let swipe: { dx: number; dy: number } | null = null;
+  /** Rueda acumulada para pasar hoja en el cuaderno. */
+  let wheelAcc = 0;
+  let wheelLock = 0;
 
   let spaceDown = false;
   let penDown = false;
@@ -168,6 +173,8 @@ export function attachInput(board: Board, hooks: InputHooks): () => void {
       // Segundo dedo (o los dedos no dibujan): pasa a mover / zoom.
       if (drawType === 'touch') endDraw(true);
       gesture = gestureState();
+      gestureFingers = touches.size;
+      swipe ??= { dx: 0, dy: 0 };
       return;
     }
 
@@ -185,6 +192,20 @@ export function attachInput(board: Board, hooks: InputHooks): () => void {
     if (drawId === null) startDraw(e, x, y);
   }
 
+  let gestureFingers = 0;
+
+  /** Al soltar en el cuaderno: deslizar de lado pasa de hoja; si no, la hoja vuelve a su sitio. */
+  function endSwipe(): void {
+    const sw = swipe;
+    swipe = null;
+    if (!sw || board.noteMode !== 'notebook' || !board.atPageFit) return;
+    const w = board.el.clientWidth;
+    if (Math.abs(sw.dx) > Math.min(90, w * 0.18) && Math.abs(sw.dx) > Math.abs(sw.dy) * 1.3) {
+      if (board.flipPage(sw.dx < 0 ? 1 : -1)) return;
+    }
+    board.resetView();
+  }
+
   function onMove(e: PointerEvent): void {
     if (e.pointerType === 'pen') lastPenAt = performance.now();
     if (e.pointerType === 'touch') {
@@ -200,6 +221,10 @@ export function attachInput(board: Board, hooks: InputHooks): () => void {
       if (gesture && touches.size >= 1) {
         const g = gestureState();
         board.panBy(g.mid.x - gesture.mid.x, g.mid.y - gesture.mid.y);
+        if (swipe && touches.size === gestureFingers) {
+          swipe.dx += g.mid.x - gesture.mid.x;
+          swipe.dy += g.mid.y - gesture.mid.y;
+        }
         if (gesture.dist > 0 && g.dist > 0) board.zoomAt(g.mid.x, g.mid.y, g.dist / gesture.dist);
         gesture = g;
       }
@@ -257,6 +282,8 @@ export function attachInput(board: Board, hooks: InputHooks): () => void {
     }
     if (touches.delete(e.pointerId)) {
       gesture = touches.size ? gestureState() : null;
+      gestureFingers = touches.size;
+      if (!touches.size) endSwipe();
       if (e.type === 'pointercancel') multiTap = null;
       if (!touches.size && multiTap) {
         const t = multiTap;
@@ -274,6 +301,16 @@ export function attachInput(board: Board, hooks: InputHooks): () => void {
     // En trackpads el pellizco llega como rueda con ctrlKey.
     if (e.ctrlKey || e.metaKey) {
       board.zoomAt(x, y, Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025)));
+    } else if (board.atPageFit) {
+      // Cuaderno con la hoja entera a la vista: la rueda pasa de hoja.
+      const now = performance.now();
+      if (now < wheelLock) return;
+      wheelAcc += (e.deltaY || e.deltaX) * (e.deltaMode === 1 ? 16 : 1);
+      if (Math.abs(wheelAcc) >= 100) {
+        board.flipPage(wheelAcc > 0 ? 1 : -1);
+        wheelAcc = 0;
+        wheelLock = now + 350;
+      }
     } else {
       const k = e.deltaMode === 1 ? 16 : 1;
       board.panBy(-e.deltaX * k, -e.deltaY * k);

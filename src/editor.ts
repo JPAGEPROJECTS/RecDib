@@ -175,7 +175,11 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
   const recsPanel = h('div', { class: 'panel', hidden: true, 'aria-label': 'Grabaciones' });
   const settingsPanel = h('div', { class: 'panel', hidden: true, 'aria-label': 'Ajustes' });
   const sizePanel = h('div', { class: 'panel size-panel', hidden: true, 'aria-label': 'Tamaño' });
-  const pageInd = h('div', { class: 'page-ind', hidden: true, 'aria-live': 'polite' });
+  // Barra para pasar de hoja en el cuaderno: ‹ Página 2 de 3 ›
+  const pageLabel = h('span', { class: 'page-ind', 'aria-live': 'polite' });
+  const prevPage = iconButton('back', 'Página anterior', () => board.flipPage(-1));
+  const nextPage = iconButton('back', 'Página siguiente', () => board.flipPage(1), 'flip-next');
+  const pageInd = h('div', { class: 'page-nav', hidden: true, role: 'group', 'aria-label': 'Páginas' }, prevPage, pageLabel, nextPage);
 
   // Barra flotante de la selección: pasar a texto o borrar.
   const convertBtn = h('button', { class: 'btn primary', type: 'button', html: `${icon('textScan')}<span>Pasar a texto</span>` });
@@ -412,7 +416,11 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
   function updatePageInd(): void {
     const p = board.currentPage();
     pageInd.hidden = p === null;
-    if (p !== null) pageInd.textContent = `Página ${p} de ${board.pageCount}`;
+    if (p === null) return;
+    const n = board.pageCount;
+    pageLabel.textContent = `Página ${p} de ${n}`;
+    prevPage.disabled = p <= 1;
+    nextPage.disabled = p >= n;
   }
 
   board.onHistory = refresh;
@@ -630,6 +638,14 @@ export async function openEditor(root: HTMLElement, noteId: string, goBack: () =
     }
     if (e.key === 'Escape') board.clearSelection();
     const mod = e.ctrlKey || e.metaKey;
+    if (!mod && board.noteMode === 'notebook') {
+      const dir = { PageDown: 1, ArrowRight: 1, PageUp: -1, ArrowLeft: -1 }[e.key] as 1 | -1 | undefined;
+      if (dir) {
+        board.flipPage(dir);
+        e.preventDefault();
+        return;
+      }
+    }
     if (!mod) return;
     const k = e.key.toLowerCase();
     if (k === 'z' && !e.shiftKey) board.undo();
